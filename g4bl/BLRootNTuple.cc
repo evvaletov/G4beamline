@@ -20,7 +20,7 @@ http://www.gnu.org/copyleft/gpl.html
 #ifdef G4BL_ROOT
 
 #include <stdio.h>
-#include <signal.h>
+#include <memory>
 #include <vector>
 #include <time.h>
 
@@ -43,30 +43,20 @@ http://www.gnu.org/copyleft/gpl.html
  **/
 class RootNTuple : public BLNTuple {
 	G4String name;
-	int nEntries;
+	Long64_t nEntries;
 	G4String title;
 	TNtuple *ntuple;
-	TFile *readFile;
-	int readIndex;
-	float *readData;
+	std::vector<float> values;
+	std::unique_ptr<TFile> readFile;
+	Long64_t readIndex;
 	static TFile *file;
 	static G4String filename;
-	static RootNTuple *first;
 	friend class RootNTupleHandler;
 public:
 	RootNTuple(G4String category, G4String name, G4String fields);
 	RootNTuple(TFile *file, TNtuple *nt, G4String fields);
-	~RootNTuple() { 
-		if(readFile) {
-			readFile->Close();
-			delete readFile;
-			readFile=0; 
-		}
-		if(ntuple) {
-			delete ntuple;
-			ntuple = 0;
-		}
-	}
+	// Each file owns its TNtuples. Closing a file deletes them.
+	~RootNTuple() override = default;
 	virtual void appendRow(double data[], int n);
 	virtual bool readRow(double data[], int ndata);
 	void flush();
@@ -75,31 +65,11 @@ public:
 };
 TFile *RootNTuple::file=0;
 G4String RootNTuple::filename;
-RootNTuple *RootNTuple::first=0;
-
-#if defined(__linux__) || defined(__APPLE__)
-/****
-	Recent versions of Root require the C++ headers. But if they are
-	missing it prints an obscure error message and takes a segment 
-	violation. This workaround at least prints a sensible error message.
-****/
-#ifdef __APPLE__
-typedef void (*sighandler_t) (int);
-#endif
-void rootSighandler(int sig)
-{
-	G4Exception("RootNTuple","Root needs the C++ compiler to be installed.",
-				FatalException,"");
-}
-#endif // __linux__ or __APPLE__
 
 class RootNTupleHandler : public BLNTupleHandler {
 	static void init() {
 	    static bool firstCall=true;
 	    if(firstCall) {
-#if defined(__linux__) || defined(__APPLE__)
-	    	sighandler_t prevSighandler = signal(SIGSEGV,rootSighandler);
-#endif // __linux__ or __APPLE__
 		/* magic line from Rene - for future reference! */
 		gROOT->GetPluginManager()->AddHandler("TVirtualStreamerInfo",
 			"*",
@@ -107,9 +77,6 @@ class RootNTupleHandler : public BLNTupleHandler {
 			"RIO",
 			"TStreamerInfo()");
 		firstCall = false;
-#if defined(__linux__) || defined(__APPLE__)
-		signal(11,prevSighandler);
-#endif // __linux__ or __APPLE__
 	    }
 	}
 public:
@@ -121,11 +88,11 @@ public:
 	BLNTuple *create(G4String type, G4String category,
 			G4String name, G4String fields, G4String filename) {
 		init();
-		if(Param.getString("histoFile") == "") return 0;
 		return new RootNTuple(category,name,fields);
 	}
 	BLNTuple *read(G4String type, G4String category, G4String name,
 					G4String fields, G4String filename);
+	void closeFiles() override;
 };
 RootNTupleHandler defaultRootNTupleHandler;
 
@@ -137,9 +104,7 @@ RootNTuple::RootNTuple(G4String category, G4String _name, G4String fields)
 	nEntries = 0;
 	title = "";
 	ntuple = 0;
-	readFile = 0;
 	readIndex = 0;
-	readData = 0;
 
 	if(file == 0) {
 		filename = Param.getString("histoFile");
@@ -166,11 +131,8 @@ RootNTuple::RootNTuple(G4String category, G4String _name, G4String fields)
 		next = category.find("/",place);
 		G4String tmp = category.substr(place,next-place);
 		if(tmp.size() == 0) continue;
-		if(dir->GetDirectory(tmp) && dir->cd(tmp)) {
-			continue; // exists
-		}
-		// created in current directory:
-		TDirectory *d = dir->mkdir(tmp,tmp);
+		TDirectory *d = dir->GetDirectory(tmp);
+		if(!d) d = dir->mkdir(tmp,tmp);
 		if(!d || !d->cd()) {
 			G4Exception("RootNTuple","Cannot create directory",
 				FatalException,tmp);
@@ -189,27 +151,21 @@ RootNTuple::RootNTuple(G4String category, G4String _name, G4String fields)
 	if(!ntuple) return;
 
 	nData = ntuple->GetNvar();
-
-	if(first == 0) first = this;
 }
 
 void RootNTuple::appendRow(double data[], int n)
 {
-	if(ntuple == 0) return; // Zombie output file, be silent here but warn 
-				// in flush(), close(), and doSummary().
+	if(!file || !ntuple || readFile) {
+		G4Exception("RootNTuple","NTuple not open for writing",FatalException,title);
+		return;
+	}
 	BLAssert(n==nData && n>0);
 
-	// convert data[] to float-s, and Fill the TNtuple.
-	static float *floatData=0;
-	static int nFloatData=0;
-	if(nFloatData < n) {
-		if(floatData) delete floatData;
-		floatData = new float[n];
-		nFloatData = n;
+	values.assign(data,data+n);
+	if(ntuple->Fill(values.data()) < 0 || file->TestBit(TFile::kWriteError)) {
+		G4Exception("RootNTuple","Cannot fill NTuple",FatalException,title);
+		return;
 	}
-	for(int i=0; i<n; ++i)
-		floatData[i] = data[i];
-	ntuple->Fill(floatData);
 
 	++nEntries;
 	doCallbacks(data,n);
@@ -220,7 +176,7 @@ BLNTuple *RootNTupleHandler::read(G4String type, G4String category,
 {
 	init();
 
-	TFile *readFile = new TFile(filename,"read");
+	auto readFile = std::make_unique<TFile>(filename.c_str(),"read");
 	if(readFile->IsZombie()) {
 		G4Exception("RootNTuple","Cannot read file",
 				JustWarning,filename);
@@ -228,7 +184,8 @@ BLNTuple *RootNTupleHandler::read(G4String type, G4String category,
 	}
 
 	if(category != "") name = category+"/"+name;
-	TNtuple *ntuple = (TNtuple *)readFile->Get(name);
+	TNtuple *ntuple = nullptr;
+	readFile->GetObject(name.c_str(),ntuple);
 	if(!ntuple) {
 		name = filename + ":" + name;
 		G4Exception("RootNTuple","Cannot find NTuple",
@@ -236,7 +193,7 @@ BLNTuple *RootNTupleHandler::read(G4String type, G4String category,
 		return 0;
 	}
 
-	return new RootNTuple(readFile,ntuple,fields);
+	return new RootNTuple(readFile.release(),ntuple,fields);
 }
 
 RootNTuple::RootNTuple(TFile *file, TNtuple *nt, G4String fields)
@@ -247,20 +204,27 @@ RootNTuple::RootNTuple(TFile *file, TNtuple *nt, G4String fields)
 	nData = ntuple->GetNvar();
 	nEntries = ntuple->GetEntries();
 	title = ntuple->GetTitle();
-	readFile = file;
+	readFile.reset(file);
 	readIndex = 0;
-	readData = new float[nData];
-	for(int i=0; i<nData; ++i) readData[i] = 0.0;
-
-	// set Branch addresses to our readData[]
-	std::vector<G4String> list = BLCommand::splitString(fields,":");
-	int ifield=0;
-	for(int i=0; i<list.size(); ++i) {
-		if(ifield >= nData) break;
-	 	if(list[i].size() == 0) continue;
-		if(ntuple->SetBranchAddress(list[i],&readData[ifield]) >= 0) {
-			++ifield;
+	values.resize(nData);
+	// A missing field must not shift all subsequent variables one slot.
+	// A beam may omit the *trailing* triplet PolX, PolY, PolZ.
+	int ifield = 0;
+	bool missing = false;
+	for(const auto &field : BLCommand::splitString(fields,":")) {
+		if(field.empty()) continue;
+		if(!ntuple->GetBranch(field.c_str())) {
+			missing = true;
+			continue;
 		}
+		if(missing || ifield >= nData ||
+		   ntuple->SetBranchAddress(field.c_str(),&values[ifield]) < 0) {
+			// Only a contiguous prefix is usable. The caller checks
+			// whether its format permits the missing trailing fields.
+			ifield = 0;
+			break;
+		}
+		++ifield;
 	}
 	nData = ifield;
 }
@@ -269,43 +233,62 @@ bool RootNTuple::readRow(double data[], int ndata)
 {
 	BLAssert(ntuple!=0 && ndata==nData);
 	if(readIndex >= nEntries) return false;
-	ntuple->GetEntry(readIndex++);
+	if(ntuple->GetEntry(readIndex) <= 0) {
+		char message[512];
+		snprintf(message,sizeof(message),"%.370s, entry %lld",
+				name.c_str(),static_cast<long long>(readIndex));
+		G4Exception("RootNTuple","Cannot read NTuple entry",FatalException,message);
+		return false;
+	}
+	++readIndex;
 	for(int i=0; i<ndata; ++i)
-		data[i] = readData[i];
+		data[i] = values[i];
 	return true;
 }
 
 void RootNTuple::flush()
 {
-	if(ntuple == 0) {
-		return;
-	}
-
-	if(file == 0) return;
-
-	ntuple->AutoSave("SaveSelf,Overwrite");
+	if(!file || readFile || !ntuple) return;
+	if(ntuple->AutoSave("SaveSelf,Overwrite") < 0 || file->TestBit(TFile::kWriteError))
+		G4Exception("RootNTuple","Cannot save NTuple",FatalException,title);
 }
 
 void RootNTuple::close()
 {
-	// close the file only once, not evey NTuple, only if some exist
-	if(file == 0 || first != this) return;
-	if(ntuple == 0) {
+	if(!ntuple) return;
+	if(readFile) {
+		ntuple = nullptr;
+		readFile.reset();
 		return;
 	}
+	// trace can close an individual tree at the end of every track.
+	// Save and release that tree, leaving the shared file open.
+	TDirectory::TContext context(ntuple->GetDirectory());
+	if(ntuple->Write("",TObject::kOverwrite) <= 0)
+		file->SetBit(TFile::kWriteError);
+	ntuple->SetDirectory(nullptr);
+	delete ntuple;
+	ntuple = nullptr;
+}
 
-	file->Write();
-	file->Close();
-	printf("NTuple wrote Root File '%s'\n",filename.c_str());
-	file = 0;
+void RootNTupleHandler::closeFiles()
+{
+	if(!RootNTuple::file) return;
+	// Clear the shared pointer before any error can re-enter closeAll().
+	std::unique_ptr<TFile> output(RootNTuple::file);
+	RootNTuple::file = nullptr;
+	const bool failed = output->TestBit(TFile::kWriteError);
+	output->Close();
+	if(failed || output->TestBit(TFile::kWriteError)) {
+		G4Exception("RootNTuple","Cannot write ROOT file",FatalException,RootNTuple::filename);
+		return;
+	}
+	printf("NTuple wrote Root File '%s'\n",RootNTuple::filename.c_str());
 }
 
 void RootNTuple::doSummary()
 {
-	if(ntuple == 0) 
-		G4Exception("Root output","No ntuple",JustWarning, 
-						"Unwritable file?");
-	printf("NTuple %-15s %8d entries\n",name.c_str(),nEntries);
+	printf("NTuple %-15s %8lld entries\n",name.c_str(),static_cast<long long>(nEntries));
 }
 
 #else

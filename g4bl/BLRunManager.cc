@@ -462,17 +462,18 @@ bool BLRunManager::getNextBeamEventAndTrack(G4Event **pevent, G4Track **ptrack)
 	*pevent = currentEvent;
 	G4TrackVector *tv=transformer->GimmePrimaries(currentEvent,0);
 	int evId=currentEvent->GetEventID();
-	if(evId <= 0) {
+	// Event zero can have several tracks. Only a negative ID is unset.
+	if(evId < 0) {
 		evId = nev;
 		currentEvent->SetEventID(evId);
 	}
-	for(unsigned j=0; j<tv->size(); ++j) {
-		G4Track *track = (*tv)[j];
-		BLAssert(j==0); // cannot handle multiple primaries 
-		track->SetTrackID(manager->getPrimaryTrackID());
-		track->SetParentID(manager->getPrimaryParentID());
-		*ptrack = track;
-	}
+	if(tv->size() != 1)
+		G4Exception("BLRunManager","Invalid primary count",FatalException,
+		            "Expected one track per generated beam record");
+	G4Track *track = tv->front();
+	track->SetTrackID(manager->getPrimaryTrackID());
+	track->SetParentID(manager->getPrimaryParentID());
+	*ptrack = track;
 	tv->clear();
 	if(runAborted) {
 		more = false;

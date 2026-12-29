@@ -1,3 +1,4 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 //	BLNTuple.cc
 /*
 This source file is part of G4beamline, http://g4beamline.muonsinc.com
@@ -16,6 +17,8 @@ GNU General Public License for more details.
 http://www.gnu.org/copyleft/gpl.html
 */
 
+#include <cctype>
+#include <algorithm>
 #include <vector>
 #include <map>
 #include <set>
@@ -60,29 +63,38 @@ void BLNTuple::registerHandler(G4String typeName, BLNTupleHandler *h)
 		handler = new std::map<G4String,BLNTupleHandler*>();
 
 	for(unsigned i=0; i<typeName.size(); ++i)
-		typeName[i] = tolower(typeName[i]);
+		typeName[i] = std::tolower(static_cast<unsigned char>(typeName[i]));
 
 	(*handler)[typeName] = h;
 }
 
+// Return the actual format handler. MPI intercepts create() and read()
+// and uses this lookup on rank zero to operate on the underlying file.
 BLNTupleHandler *BLNTuple::getHandler(G4String type)
 {
-	if(forceHandler) return forceHandler;
-
-	for(unsigned i=0; i<type.size(); ++i)
-		type[i] = tolower(type[i]);
-
-	if(!handler) return 0;
-	return (*handler)[type]; // returns 0 for unknown type
+	if(!handler) return nullptr;
+	for(char &c : type) c = std::tolower(static_cast<unsigned char>(c));
+	const auto it = handler->find(type);
+	return it == handler->end() ? nullptr : it->second;
 }
 
 BLNTuple *BLNTuple::create(G4String type, G4String category, G4String name,
 					G4String fields, G4String filename)
 {
 	if(type == "") type = defaultType;
-	if(!enableOutput) type = "Dummy";
-
-	BLNTupleHandler *h = getHandler(type);
+	// An empty histoFile suppresses ROOT output. Return a local sink on
+	// every rank, including for the MPI message-rate diagnostic. A null
+	// result on rank zero strands workers waiting for the first event.
+	bool disabled = !enableOutput;
+#ifdef G4BL_ROOT
+	if(Param.getString("histoFile").empty()) {
+		G4String lower = type;
+		for(char &c : lower) c = std::tolower(static_cast<unsigned char>(c));
+		if(lower == "root") disabled = true;
+	}
+#endif
+	BLNTupleHandler *h = disabled ? handler->at("dummy") :
+	                     (forceHandler ? forceHandler : getHandler(type));
 	if(h) {
 		G4String fullName=category+"/"+name;
 		if(category == "") fullName=name;
@@ -91,13 +103,14 @@ BLNTuple *BLNTuple::create(G4String type, G4String category, G4String name,
 								fullName);
 
 		BLNTuple *p = h->create(type,category,name,fields,filename);
-		if(p) list.push_back(p);
+		// A single output file may be requested by several MPI workers.
+		if(p && (!h->ignoreMultipleCreates() ||
+		         std::find(list.begin(),list.end(),p) == list.end()))
+			list.push_back(p);
 		return p;
 	}
 
-	char tmp[128];
-	sprintf(tmp,"unknown format '%s'",type.c_str());
-	G4Exception("BLNTuple",tmp,FatalException, "");
+	G4Exception("BLNTuple","Unknown format",FatalException,type.c_str());
 
 	return 0;
 }
@@ -107,15 +120,13 @@ BLNTuple *BLNTuple::read(G4String type, G4String category, G4String name,
 {
 	if(type == "") type = defaultType;
 
-	BLNTupleHandler *h = getHandler(type);
+	BLNTupleHandler *h = forceHandler ? forceHandler : getHandler(type);
 	if(h) {
 		BLNTuple *p = h->read(type,category,name,fields,filename);
 		return p;
 	}
 
-	char tmp[128];
-	sprintf(tmp,"unknown format '%s'",type.c_str());
-	G4Exception("BLNTuple",tmp,FatalException, "");
+	G4Exception("BLNTuple","Unknown format",FatalException,type.c_str());
 
 	return 0;
 }
@@ -128,8 +139,10 @@ void BLNTuple::flushAll()
 
 void BLNTuple::closeAll()
 {
-	for(unsigned i=0; i<list.size(); ++i)
-		list[i]->close();
+	for(auto *ntuple : list) ntuple->close();
+	if(handler)
+		for(const auto &item : *handler)
+			if(item.second) item.second->closeFiles();
 }
 
 void BLNTuple::summary()

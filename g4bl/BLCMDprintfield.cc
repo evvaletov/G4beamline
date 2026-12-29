@@ -28,6 +28,7 @@ http://www.gnu.org/copyleft/gpl.html
 #include "BLGlobalField.hh"
 #include "BLFieldMap.hh"
 #include "BLMPI.hh"
+#include "BLNTuple.hh"
 
 #ifdef __CYGWIN__
 #include "mysnprintf.hh"
@@ -144,6 +145,9 @@ int BLCMDprintfield::command(BLArgumentVector& argv, BLArgumentMap& namedArgs)
 	BLCMDprintfield *p = new BLCMDprintfield(defaultPrintField);
 	int retval = p->handleNamedArgs(namedArgs);
 
+	// Only rank 1 writes in MPI mode. Tell the dispatcher before any
+	// workers request tracks, even if rank 1 has a large map to write.
+	if(p->exit && BLMPI::isMPI()) BLMPI::skipBeam();
 	// MPI mode: do it only in rank 1.
 	// Non-MPI: isRank1() returns true.
 	if(BLMPI::isRank1()) {
@@ -225,8 +229,14 @@ void BLCMDprintfield::callback(int callback_type)
 	// must give the same nonzero exit status as an invalid request.
 	if(getErrorCount() != errors)
 		G4Exception("printfield","Output failed",FatalException,file.c_str());
-	if(exit)
-		G4Exception("printfield","Exiting",FatalException,"");
+	if(exit && !BLMPI::isMPI()) {
+		// This callback precedes tracking. Close the output that has already
+		// been created, as on the normal serial exit from main().
+		BLNTuple::summary();
+		BLNTuple::closeAll();
+		BLManager::getObject()->handleCallbacks(2);
+		g4bl_exit(0);
+	}
 }
 
 void BLCMDprintfield::do_print()
@@ -350,10 +360,6 @@ void BLCMDprintfield::do_points()
 		pos[irow] += drow;
 	}
 
-	if(exit) {
-		printf("printfield: exit\n");
-		g4bl_exit(0);
-	}
 }
 
 void BLCMDprintfield::do_grid()

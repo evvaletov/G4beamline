@@ -1,3 +1,4 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 //	BLWriteAsciiFile.hh
 /*
 This source file is part of G4beamline, http://g4beamline.muonsinc.com
@@ -49,8 +50,8 @@ public:
 		if(name == "-") return stdout;
 		if(fds.count(name) == 0) {
 			FILE *f = ::fopen(name.c_str(),"w");
-			if(f != 0)
-				fds[name] = f;
+			if(!f) return nullptr;
+			fds[name] = f;
 		}
 		++num_opens[name];
 		return fds[name];
@@ -76,6 +77,7 @@ public:
 			::fclose(i->second);
 		}
 		fds.clear();
+		num_opens.clear();
 	}
 };
 

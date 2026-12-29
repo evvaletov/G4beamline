@@ -1,3 +1,4 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 //	BLTrackFile.hh
 /*
 This source file is part of G4beamline, http://g4beamline.muonsinc.com
@@ -80,6 +81,10 @@ class BLTrackFile {
 	int version;
 	double unit;
 public:
+	/// Check the common track columns before converting IDs from ASCII
+	/// or a ROOT tuple. Extended columns, if present, must be finite.
+	static bool validRecord(const double *data, int columns);
+
 	/// Default constructor. Reads return immediate EOF; writes do nothing.
 	BLTrackFile();
 
@@ -120,6 +125,8 @@ public:
 			int& trackId, int& parentId, G4double &weight);
 
 	/// read2() will read one track from the file (mode must have been "r").
+	/// On success, hasPolarization distinguishes 28 columns from 12,
+	/// including when the supplied polarization vector is exactly zero.
 	/// Units are standard geant4 internal units.
 	/// This is BLTrackFile version 2.
 	BLTrackFileStatus read2(G4ThreeVector& pos, G4double& time,
@@ -128,7 +135,8 @@ public:
 			G4ThreeVector& bfield, G4ThreeVector& Efield,
 			G4double& properTime, G4double& pathLength,
 			G4ThreeVector& polarization, G4ThreeVector& initialPos,
-			G4double& initialT, G4double& initialKE);
+			G4double& initialT, G4double& initialKE,
+			bool *hasPolarization=nullptr);
 
 	/// flush() will flush buffers to the file.
 	void flush() { fflush(file); }

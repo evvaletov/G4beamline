@@ -1,3 +1,4 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 //	BLMPI.hh -- MPI interface for parallelization
 /*
 This source file is part of G4beamline, http://g4beamline.muonsinc.com
@@ -50,11 +51,12 @@ class BLMPI {
 	static int rank;
 	static int nRanks;
 	static int alarmTime;
-	static bool processingFatalException;
+	static bool stopBeam;
 	static void rank0AlarmHandler();
 	static void mainRankZero();
 	static void mainRankNonZero();
 	static bool readyForBeam;
+	static bool readyForOutput;
 	static int nExiting;
 	static bool inScan;
 	static int inMPI;
@@ -89,14 +91,21 @@ public:
 	/// is nRanks-1.
 	static int getNranks() { return nRanks; }
 
+	/// Start servicing output requests once rank zero knows the input
+	/// file's chosen format and output filename.
+	static void inputComplete() { readyForOutput = true; scan(); }
+
 	/// scan() will scan for and handle an incoming MPI message.
-	/// If rank!=0 it returns immediately, unless an ABORT_MSG is
-	/// received, in which case it calls closeupAndExit().
+	/// Workers periodically report that they are still tracking.
 	/// In rank0:
 	/// if wait=false, it will handle 0 or more messages and return.
 	/// if wait=true, it handles all messages until all ExitingMsg
 	/// messages have been received.
 	static void scan(bool wait=false);
+
+	/// A command such as printfield exit=1 can finish successfully
+	/// before tracking, while still allowing all ranks to close together.
+	static void skipBeam() { stopBeam = true; }
 
 	/// sendExceptionMessage() will send an exception message to rank 0.
 	/// Rank0 keeps track of all of them across all ranks.

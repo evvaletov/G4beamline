@@ -1,3 +1,4 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 //	BLNTuple.hh
 /*
 This source file is part of G4beamline, http://g4beamline.muonsinc.com
@@ -138,7 +139,8 @@ public:
 	/// static initializers without worrying about ordering.
 	static void registerHandler(G4String typeName, BLNTupleHandler *h);
 
-	/// getHandler() returns the BLNTupleHandler for a given type.
+	/// getHandler() returns the registered handler for a given type.
+	/// create() and read() apply the forced handler separately.
 	/// returns 0 for unknown type.
 	static BLNTupleHandler *getHandler(G4String type);
 
@@ -190,6 +192,9 @@ public:
 	virtual BLNTuple *read(G4String type, G4String category, G4String name,
 				G4String fields, G4String filename) = 0;
 	virtual bool ignoreMultipleCreates() { return false; }
+	/// Finish any file shared by several NTuples after they have all
+	/// closed. Idempotent for handlers registered under several names.
+	virtual void closeFiles() { }
 };
 
 /** class BLNTupleCallback defines a callback for BLNTuple::appendRow().

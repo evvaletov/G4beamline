@@ -1,3 +1,4 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 //	BLCMDbeam.cc
 /*
 This source file is part of G4beamline, http://g4beamline.muonsinc.com
@@ -32,6 +33,7 @@ using namespace CLHEP;
 #include "BLGroup.hh"
 #include "BLCoordinates.hh"
 #include "BLNTuple.hh"
+#include "BLMPI.hh"
 #include "BLTrackFile.hh"
 
 #ifndef M_PI
@@ -522,7 +524,11 @@ void BLCMDbeam::init()
 	case ROOT:
 		{ ntuple = BLNTuple::read("Root",directory,name,TrackFields,
 				  				filename);
-		  if(ntuple == 0) break;
+		  if(!ntuple) {
+			if(!BLMPI::isMPI() || BLMPI::isRank0())
+				G4Exception("beam command","Cannot open ROOT beam",FatalException,filename.c_str());
+			break;
+		  }
 		  nvar = ntuple->getNData();
 		  if(nvar == NTrackFields) {
 		  	printf("beam: Root TNtuple %s:%s/%s\n",
@@ -532,8 +538,9 @@ void BLCMDbeam::init()
 			    , filename.c_str(),directory.c_str(),name.c_str());
 		  } else {
 		  	delete ntuple;
+			ntuple = nullptr;
 			G4Exception("beam command", "Invalid Root input",
-				JustWarning, "NTuple abandoned");
+				FatalException, "Expected all 12 track fields and either all or none of PolX, PolY, PolZ.");
 			nvar = 0;
 			break;
 		  }
@@ -556,6 +563,7 @@ bool BLCMDbeam::nextBeamEvent(G4Event *event)
 	G4double mass = particleDefinition->GetPDGMass();
 	G4ThreeVector pos;
 	G4ThreeVector direction;
+	G4ThreeVector spin;
 	G4double time = 0.0;
 	G4double momentum = 0.0;
 	G4double ke = 0.0;
@@ -582,6 +590,9 @@ bool BLCMDbeam::nextBeamEvent(G4Event *event)
 	bool again=false;
 	do {
 	    again = false;
+	    // D. Arseneau (G4beamline group, 28 January 2020) identified
+	    // the cumulative rotation of the configured beam polarisation.
+	    spin = polarization3V;
 	    switch(type) {
 	    case NONE:
 		return false;
@@ -620,6 +631,9 @@ bool BLCMDbeam::nextBeamEvent(G4Event *event)
 		{ do {
 			if(ntuple == 0 || data == 0 || nvar == 0) return false;
 			if(!ntuple->readRow(data,nvar)) return false;
+			if(!BLTrackFile::validRecord(data,nvar))
+				G4Exception("beam command","Invalid Root input",
+					FatalException,"Non-finite track data or invalid identifier");
 		  	if(renumber == 0) eventID = (G4int)data[8];
 		  } while(renumber == 0 && eventID < firstEvent);
 		  particleDefinition = G4ParticleTable::GetParticleTable()->
@@ -639,19 +653,13 @@ bool BLCMDbeam::nextBeamEvent(G4Event *event)
 		  pos[0] = data[0]*mm;
 		  pos[1] = data[1]*mm;
 		  pos[2] = data[2]*mm;
-		  data[3] *= MeV;
-		  data[4] *= MeV;
-		  data[5] *= MeV;
-		  momentum = sqrt(data[3]*data[3]+data[4]*data[4]+data[5]*data[5]);
-		  direction[0] = data[3]/momentum;
-		  direction[1] = data[4]/momentum;
-		  direction[2] = data[5]/momentum;
+		  direction = G4ThreeVector(data[3]*MeV,data[4]*MeV,data[5]*MeV);
 		  time = data[6]*ns;
 		  trackID = (G4int)data[9];
 		  parentID = (G4int)data[10];
 		  if(nvar >= NTrackFields) weight = data[11];
 		  if(nvar >= NTrackFields2)
-		  	polarization3V = G4ThreeVector(data[12],data[13],
+			spin = G4ThreeVector(data[12],data[13],
 								data[14]);
 		}
 		if(beamZ != UNDEFINED) pos[2] = 0.0;
@@ -664,16 +672,17 @@ bool BLCMDbeam::nextBeamEvent(G4Event *event)
 				G4ThreeVector bfield,efield,pol,initialPos;
 				G4double properTime,pathLength,initialT,
 								initialKE;
+				bool hasSpin = false;
 				BLTrackFileStatus stat=trackFile->read2(pos,
 					time,direction,PDGid,tmpID,trackID,
 					parentID,weight,bfield,efield,
 					properTime,pathLength,pol,initialPos,
-					initialT,initialKE);
-				if(pol.mag2()>0.0) polarization3V = pol.unit();
+					initialT,initialKE,&hasSpin);
+				spin = hasSpin ? pol : polarization3V;
 				if(stat == BLTF_ERROR)
 					G4Exception("beam command",
 						"Invalid BLTrackFile input",
-						JustWarning, "File abandoned");
+						FatalException, "File abandoned");
 				if(stat != BLTF_OK) {
 					delete trackFile;
 					trackFile = 0;
@@ -704,12 +713,6 @@ bool BLCMDbeam::nextBeamEvent(G4Event *event)
 		  	}
 		  	mass = particleDefinition->GetPDGMass();
 		  	particleGun->SetParticleDefinition(particleDefinition);
-			momentum = sqrt(direction[0]*direction[0]+
-					direction[1]*direction[1]+
-					direction[2]*direction[2]);
-			direction[0] /= momentum;
-			direction[1] /= momentum;
-			direction[2] /= momentum;
 		} else {
 			G4Exception("beam command","Invalid Format",
 					FatalException, "");
@@ -738,6 +741,18 @@ bool BLCMDbeam::nextBeamEvent(G4Event *event)
 		trackID = 1;
 		break;
 	    }
+	    if(type == ASCII || type == ROOT) {
+		// A massive particle may be at rest. Its momentum direction is
+		// immaterial, but the particle gun still requires a unit vector.
+		momentum = direction.mag();
+		if(!std::isfinite(momentum) || (momentum == 0 && mass == 0))
+			G4Exception("beam command","Invalid momentum",FatalException,
+			            "Non-finite magnitude or massless particle at rest");
+		if(momentum == 0)
+			direction = G4ThreeVector(0,0,1);
+		else
+			for(int i=0; i<3; ++i) direction[i] /= momentum;
+	    }
 	    if(manager->skipEvent(eventID)) {
 		if(manager->getSteppingVerbose())
 			printf("eventcuts: EventID %d skipped\n",eventID);
@@ -755,7 +770,7 @@ bool BLCMDbeam::nextBeamEvent(G4Event *event)
 	if(rotationMatrix) {
 		direction = *rotationMatrix * direction;
 		pos = *rotationMatrix * pos;
-		polarization3V = *rotationMatrix * polarization3V;
+		spin = *rotationMatrix * spin;
 	}
 	pos += position;
 
@@ -765,12 +780,13 @@ bool BLCMDbeam::nextBeamEvent(G4Event *event)
 	particleGun->SetParticleEnergy(ke);
 	particleGun->SetParticleMomentumDirection(direction);
 	if(particleDefinition->GetPDGSpin() != 0.0)
-		particleGun->SetParticlePolarization(polarization3V);
+		particleGun->SetParticlePolarization(spin);
 	else
 		particleGun->SetParticlePolarization(G4ThreeVector(0.,0.,0.));
+	const int vertex = event->GetNumberOfPrimaryVertex();
 	particleGun->GeneratePrimaryVertex(event);
 	event->SetEventID(eventID);
-	event->GetPrimaryVertex()->SetWeight(weight);
+	event->GetPrimaryVertex(vertex)->SetWeight(weight);
 	if(eventID != prevEventID) {
 		setRandomSeedToTrack(eventID);
 		manager->clearTrackIDMap();
@@ -783,7 +799,7 @@ bool BLCMDbeam::nextBeamEvent(G4Event *event)
 		G4Exception("beam command","Large Primary TrackID",JustWarning,
 			"Confusion with secondary tracks is likely");
 	}
-	if(polarization3V.mag2() > 0.0 && 
+	if(spin.mag2() > 0.0 && particleDefinition->GetPDGSpin() != 0.0 &&
 	   !manager->getPhysics()->isSpinTrackingEnabled()) {
 		G4Exception("beam command","Nonzero Polarization",JustWarning,
 			"spinTracking=0 in physics command.");

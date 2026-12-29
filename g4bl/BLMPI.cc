@@ -1,3 +1,4 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 //	BLMPI.cc
 /*
 This source file is part of G4beamline, http://g4beamline.muonsinc.com
@@ -24,15 +25,8 @@ http://www.gnu.org/copyleft/gpl.html
 	in practice it is rather complicated to build a program that is
 	robust.
 
-	Because processes can hang, rank 0 keeps a an alarm set to
-	fire if ever 2*eventTimeLimit passes without any MPI message.
-	Normally the logic in nPackTracks() ensures the GetBeamTracks
-	messages prevent that, but at the end of events it is possible
-	for just a few workers to be busy, and fail to send enough
-	messages. So KeepAlive messages are enabled in each worker
-	when it receives a KeepAlive message; each worker then sends
-	a KeepAlive message every event, ensuring sufficient messages
-	are received by rank 0.
+	Rank 0 resets an alarm for each MPI message. During tracking, workers
+	send periodic keep-alives, even when only one worker still has events.
 */
 
 #ifdef G4BL_MPI
@@ -43,12 +37,15 @@ http://www.gnu.org/copyleft/gpl.html
 #include <stdio.h>
 #include <stdarg.h>
 #include <signal.h>
+#include <algorithm>
 #include <vector>
+#include <deque>
 #include <map>
 
 #include "G4ApplicationState.hh"
 #include "G4StateManager.hh"
 #include "G4PrimaryTransformer.hh"
+#include "G4PrimaryParticle.hh"
 
 #include "BLAssert.hh"
 #include "BLAlarm.hh"
@@ -76,8 +73,9 @@ int MPI_Debug = 0;
 int BLMPI::rank=1;	// makes isRank1() return true if not MPI
 int BLMPI::nRanks=0;
 int BLMPI::alarmTime=0;
-bool BLMPI::processingFatalException=false;
+bool BLMPI::stopBeam=false;
 bool BLMPI::readyForBeam=false;
+bool BLMPI::readyForOutput=false;
 int BLMPI::nExiting=0;
 bool BLMPI::inScan=false;
 int BLMPI::inMPI=0;
@@ -90,7 +88,6 @@ double BLMPI::computeWaitTime=0.0;
 
 // local static variables
 static MPI_Comm allWorkers;
-static bool sendKeepAlive = false;
 static long startTime=0;
 static BLNTuple *allTracksNTuple=0;
 
@@ -102,7 +99,7 @@ enum MPITags { CREATE_NTUPLE=1274, NTUPLE_HANDLE,
 		GET_GLOBAL_PARAMETERS,  GLOBAL_PARAMETERS,
 		GET_BEAM_TRACKS, BEAM_TRACKS, TRACK, 
 		WRITEFILE_MSG, EXCEPTIONMSG, NEXT_TIME_STEP,
-		KEEP_ALIVE_MSG, EXITING_MSG, ABORT_MSG };
+		KEEP_ALIVE_MSG, EXITING_MSG };
 const int FIRST_SUM_TAG=2000;
 const int FIRST_NTUPLE_HANDLE=10000;
 
@@ -121,6 +118,7 @@ static void log(const char *fmt, ...)
 
 	printf("%08ld(%d): ",BLTime::timems()-startTime,BLMPI::getRank());
 	vprintf(fmt,ap);
+	va_end(ap);
 	fflush(stdout);
 }
 
@@ -170,13 +168,20 @@ struct Msg {
 		  log("sendNTupleRows(%d)\n",handle);
 		}
 
-	/// Sends a message to any rank, without waiting.
-	static void sendNoWait(int dest, void *data,
-						MPI_Datatype datatype, int tag)
-		{ MPI_Request retval;
-		  MPI_Isend(data,1,datatype,dest,tag,MPI_COMM_WORLD,&retval);
-		  log("sendNoWait(dest=%d tag=%d)\n",dest,tag);
-		}
+	// A keep-alive is a tag only. A detached nonblocking send
+	// must not refer to a stack object or a changing sequence number.
+	static void sendSignal(int dest, int tag)
+	{
+		MPI_Request request;
+		MPI_Isend(nullptr,0,MPI_BYTE,dest,tag,MPI_COMM_WORLD,&request);
+		MPI_Request_free(&request);
+		log("sendSignal(dest=%d tag=%d)\n",dest,tag);
+	}
+	static void receiveSignal(MPI_Status &status)
+	{
+		MPI_Recv(nullptr,0,MPI_BYTE,status.MPI_SOURCE,status.MPI_TAG,
+				MPI_COMM_WORLD,MPI_STATUS_IGNORE);
+	}
 };
 struct CreateNTuple : public Msg {
 	char type[32];
@@ -269,33 +274,27 @@ struct ExceptionMsg : public Msg {
 		}
 };
 struct BeamTracksMsg : public Msg {
-	Track *tracks;
-	int nTracks;
-	bool busy;
-	MPI_Request request;
-	BeamTracksMsg() : busy(false), request()
-		{ tracks=new Track[MPI_MaxTracksPerMsg];
-		  nTracks=MPI_MaxTracksPerMsg; }
-	~BeamTracksMsg() { if(tracks) delete[] tracks; tracks=0; nTracks=0; }
-	MPI_Datatype datatype() { return tracks->datatype(); }
-	void send(int dest, int n) 
-		{ BLAssert(isIdle());
-		  busy = true;
-		  MPI_Isend(tracks,n,tracks->datatype(),dest,BEAM_TRACKS,
-						MPI_COMM_WORLD,&request); 
-		  log("send BeamTracksMsg(dest=%d tag=%d n=%d ev=%d)\n",dest,BEAM_TRACKS,n,(n>0?tracks[0].eventID:-1));
-		}
-	void recv(MPI_Status &status)	// get # Tracks from status
-		{ MPI_Recv(tracks,nTracks,tracks->datatype(),MPI_ANY_SOURCE,
-					BEAM_TRACKS, MPI_COMM_WORLD, &status); 
-		  log("recvBeamTracks()\n");
-		}
-	bool isIdle() { // rank 0 MUST call isIdle() before using tracks
-		if(!busy) return true;
-		int flag=0;
-		MPI_Test(&request,&flag,MPI_STATUS_IGNORE);
-		busy = (flag == 0);
-		return !busy;
+	std::vector<Track> tracks;
+	MPI_Request request = MPI_REQUEST_NULL;
+	BeamTracksMsg() : tracks(MPI_MaxTracksPerMsg) { }
+	MPI_Datatype datatype() { return tracks.front().datatype(); }
+
+	void wait() {
+		// The next request from this worker follows its matching receive.
+		// The local nonblocking send may still need MPI progress.
+		MPI_Wait(&request,MPI_STATUS_IGNORE);
+	}
+	void send(int dest, int n) {
+		BLAssert(request == MPI_REQUEST_NULL);
+		MPI_Isend(n ? tracks.data() : nullptr,n,datatype(),dest,BEAM_TRACKS,
+				MPI_COMM_WORLD,&request);
+		if(n == 0) MPI_Request_free(&request); // no buffer, no later request
+		log("send BeamTracksMsg(dest=%d n=%d)\n",dest,n);
+	}
+	void recv(MPI_Status &status) {
+		MPI_Recv(tracks.data(),static_cast<int>(tracks.size()),datatype(),0,
+				BEAM_TRACKS,MPI_COMM_WORLD,&status);
+		log("recvBeamTracks()\n");
 	}
 };
 struct NextTimeStep : public Msg {
@@ -312,41 +311,28 @@ struct WriteFileMsg : public Msg {
 	char filename[MAX_FILENAME_CHARS];
 	char data[MAX_DATA_CHARS];
 	int ndata;
-	WriteFileMsg() { filename[0]='\0'; data[0]='\0'; ndata=0; }
-	void sendTo0() {
-		MPI_Send(this,MAX_FILENAME_CHARS+ndata+1,MPI_CHAR,0,
-						WRITEFILE_MSG,MPI_COMM_WORLD);
+	WriteFileMsg() : filename{}, data{}, ndata(0) { }
+	void flush() {
+		if(ndata <= 0) return;
+		const int count = ndata;
+		ndata = 0; // a fatal I/O error can re-enter the close callbacks
+		if(BLMPI::isMPI() && !BLMPI::isRank0()) {
+			MPI_Send(this,MAX_FILENAME_CHARS+count+1,MPI_CHAR,0,
+			         WRITEFILE_MSG,MPI_COMM_WORLD);
+		} else {
+			FILE *f = BLWriteAsciiFile::fopen(filename);
+			if(!f || fputs(data,f)==EOF || fflush(f)!=0)
+				G4Exception("printf","Cannot write ASCII file",FatalException,filename);
+		}
 		data[0] = '\0';
-		ndata = 0;
-		log("sendTo0(tag=%d)\n",WRITEFILE_MSG);
 	}
 	void recv(MPI_Status &status) { 
 		MPI_Recv(this,MAX_FILENAME_CHARS+MAX_DATA_CHARS,MPI_CHAR,
 			MPI_ANY_SOURCE,WRITEFILE_MSG, MPI_COMM_WORLD, &status); 
+		filename[MAX_FILENAME_CHARS-1] = '\0';
 		data[MAX_DATA_CHARS-1] = '\0';
 		ndata = strlen(data);
 	}
-};
-struct KeepAliveMsg : public Msg {
-	int sequence;
-	KeepAliveMsg() { sequence = 0; }
-	MPI_Datatype datatype() { return charIntDouble(0,1,0); }
-	void sendTo0() { 
-		  ++sequence;
-		  Msg::sendTo0(this,datatype(),KEEP_ALIVE_MSG); 
-		  log("send KEEP_ALIVE_MSG(%d) to 0\n",sequence);
-		}
-	void recv(MPI_Status &status) 
-		{ Msg::recv(this,datatype(),KEEP_ALIVE_MSG,status); 
-		  log("received KEEP_ALIVE_MSG(%d) from %d\n",sequence,
-		  					status.MPI_SOURCE);
-		}
-	void sendNoWait(int dest) 
-		{
-		  ++sequence;
-		  Msg::sendNoWait(dest,this,datatype(),KEEP_ALIVE_MSG); 
-		  log("send KEEP_ALIVE_MSG(%d) to %d\n",sequence,dest);
-		}
 };
 struct ExitingMsg : public Msg {
 	double startupTime;
@@ -358,22 +344,10 @@ struct ExitingMsg : public Msg {
 	void recv(MPI_Status &status) 
 		{ Msg::recv(this,datatype(),EXITING_MSG,status); }
 };
-struct AbortProgram : public Msg {
-	int dummy;
-	MPI_Datatype datatype() { return charIntDouble(0,1,0); }
-	void sendTo0() { Msg::sendTo0(this,datatype(),ABORT_MSG); }
-	void recv(MPI_Status &status) 
-		{ Msg::recv(this,datatype(),ABORT_MSG,status); }
-	void sendNoWait(int dest)
-		{ Msg::sendNoWait(dest,this,datatype(),ABORT_MSG); }
-};
-
 class SumData {
-	double *data;
-	int nData;
-	int nSum;
+	std::vector<double> data;
+	int nSum = 0;
 public:
-	SumData() { data=0; nData=0; nSum=0; }
 	void add(double d[], int nd);
 	void getSum(double d[], int nd);
 };
@@ -385,7 +359,18 @@ static std::map<G4String,WriteFileMsg> writeFiles;
  **/
 class MPIBeam : public BLBeam {
 	G4ParticleGun *particleGun;
+	static bool requestSent;
 public:
+	// A normal early stop must still receive the single prefetched
+	// block before the worker enters the end-of-run collectives.
+	static void drain() {
+		if(!requestSent) return;
+		requestSent = false;
+		MPI_Status status;
+		BeamTracksMsg pending;
+		pending.recv(status);
+	}
+
 	MPIBeam() : BLBeam() { particleGun = new G4ParticleGun(1); }
 
 	virtual void init() { }
@@ -438,7 +423,15 @@ public:
 			G4String name, G4String fields, G4String filename);
 	BLNTuple *read(G4String type, G4String category, G4String name,
 					G4String fields,G4String filename) {
-		return 0;
+		// Only rank zero reads the input beam and dispatches its tracks.
+		if(!BLMPI::isRank0()) return nullptr;
+		return formatHandler(type)->read(type,category,name,fields,filename);
+	}
+	BLNTupleHandler *formatHandler(const G4String &type) {
+		auto *h = BLNTuple::getHandler(type);
+		if(!h || h == this)
+			G4Exception("MPINTupleHandler","Unknown format",FatalException,type.c_str());
+		return h;
 	}
 	virtual bool ignoreMultipleCreates() { return true; }
 	static int getHandle(const char *name) { return name2handle[name]; }
@@ -468,7 +461,7 @@ static void handleTraceNtuple(BLNTuple *ntuple,double *data,int nData,int src);
 static bool handleSumMessage(MPI_Status &status);
 
 /// sendBeamTracks() is used by rank 0 to send a BEAM_TRACKS message to dest.
-static void sendBeamTracks(int dest);
+static void sendBeamTracks(int dest, bool stop);
 
 /// processOneTrackAndAllSecondaries() is used in rank nonzero processes to 
 /// track a Track and any secondaries it might create (recursively)
@@ -493,33 +486,17 @@ void BLMPI::scan(bool wait)
 
 	MPI_Status status;
 
-	if(rank != 0) { // never waits, but might call closeupAndExit()
-		static KeepAliveMsg keepAlive;
-		if(sendKeepAlive) {
-			keepAlive.sendNoWait(0);
+	if(rank != 0) {
+		// Only rank zero receives keep-alives. Never send a request for
+		// one to a worker that may already be in MPI_Finalize.
+		static long last = BLTime::timems();
+		const long now = BLTime::timems();
+		if(alarmTime > 0 && now-last >= 1000L*alarmTime/3) {
+			Msg::sendSignal(0,KEEP_ALIVE_MSG);
+			last = now;
 		}
-		int flag=0;
-		MPI_Iprobe(0,KEEP_ALIVE_MSG,MPI_COMM_WORLD,&flag,&status);
-		if(flag != 0) {
-			log("received KEEP_ALIVE_MSG\n");
-			keepAlive.sendNoWait(0);
-			sendKeepAlive = true;
-			KeepAliveMsg m;
-			m.recv(status);
-			flag = 0;
-		}
-		MPI_Iprobe(0,ABORT_MSG,MPI_COMM_WORLD,&flag,&status);
-		if(flag == 0) {
-			inScan = false;
-			return;
-		}
-		// We just received an AbortProgram message
-		AbortProgram abt;
-		abt.recv(status);
-		fflush(stdout);
-		// cannot use G4Exception, as rank 0 is not receiving messages
-		fprintf(stderr,"AbortProgram Message Received -- Exiting\n");
-		closeupAndExit(0);
+		inScan = false;
+		return;
 	}
 
 	// rank 0
@@ -555,14 +532,16 @@ void BLMPI::scan(bool wait)
 
 		log("scan() received message tag=%d source=%d\n",
 					status.MPI_TAG,status.MPI_SOURCE);
-		// Avoid infinite loop if !readyForBeam
-		if(!readyForBeam && status.MPI_TAG == GET_BEAM_TRACKS) {
+		// A faster worker may already be creating detectors while rank
+		// zero is still parsing the input. Neither the detector nor the
+		// message-rate diagnostic may open the default file prematurely.
+		if((!readyForOutput && status.MPI_TAG == CREATE_NTUPLE) ||
+		   (!readyForBeam && status.MPI_TAG == GET_BEAM_TRACKS)) {
 			BLAssert(!wait);
-			log("scan() not readyForBeam, returns\n");
 			break;
 		}
 
-		plotMsg();
+		if(readyForOutput) plotMsg();
 
 		if(handleNTupleMessage(status)) continue;
 		if(handleSumMessage(status)) continue;
@@ -572,12 +551,7 @@ void BLMPI::scan(bool wait)
 			BLAssert(readyForBeam);
 			{ struct GetBeamTracks get;
 			  get.recv(status);
-			  if(processingFatalException) {
-				BeamTracksMsg msg;
-				msg.send(status.MPI_SOURCE,0);
-			  	break;
-			  }
-			  sendBeamTracks(status.MPI_SOURCE);
+			  sendBeamTracks(status.MPI_SOURCE,stopBeam);
 			}
 			break;
 		case EXITING_MSG:
@@ -602,30 +576,24 @@ void BLMPI::scan(bool wait)
 			  		e.code,e.severity,e.description,
 					e.eventID,e.trackID,e.particleName,
 					e.kineticEnergy,e.abortProgram,true);
-			  if(e.abortProgram != 0) {
-				log("Fatal ExceptionMsg received\n");
-				if(!processingFatalException) {
-				    processingFatalException = true;
-				    monitor.setState(4);
-				    log("Sending AbortProgram to Workers\n");
-				    AbortProgram abt;
-				    for(int i=1; i<nRanks; ++i)
-					abt.sendNoWait(i);
-				}
+			  if(e.abortProgram) {
+				// A worker may have a large prefetched message pending.
+				// On a fatal error it cannot reliably receive another
+				// command. Abort from the dispatcher with the diagnostic.
+				if(!strstr(e.code,"Exiting")) closeupAndExit(99);
+				stopBeam = true;
+				sendBeamTracks(0,true);
 			  }
 			}
 			break;
 		case WRITEFILE_MSG:
 			{ WriteFileMsg m;
 			  m.recv(status);
-			  FILE *f = BLWriteAsciiFile::fopen(m.filename);
-			  fputs(m.data,f);
+			  m.flush();
 			}
 			break;
 		case KEEP_ALIVE_MSG:
-			{ KeepAliveMsg m;
-			  m.recv(status);
-			}
+			Msg::receiveSignal(status);
 			break;	// nothing to do
 		default:
 			BLAssert(false && "Illegal incoming message tag in rank 0");
@@ -677,9 +645,10 @@ void BLMPI::mainRankZero()
 	closeupAndExit(0);
 }
 
+bool MPIBeam::requestSent=false;
+
 bool MPIBeam::nextBeamEvent(G4Event *event)
 {
-	static bool requestSent=false;
 	static GetBeamTracks getMsg;
 	static BeamTracksMsg tracksMsg;
 	static int count=0;
@@ -707,12 +676,16 @@ nextEv:	while(next < count) {
 		particleGun->SetParticlePosition(pos);
 		particleGun->SetParticleEnergy(track.kineticEnergy);
 		G4ThreeVector dir(track.direction[0],track.direction[1],track.direction[2]);
-		particleGun->SetParticleMomentumDirection(dir);
 		G4ThreeVector pol(track.polarization[0],track.polarization[1],track.polarization[2]);
 		particleGun->SetParticlePolarization(pol);
+		const int index = event->GetNumberOfPrimaryVertex();
 		particleGun->GeneratePrimaryVertex(event);
+		auto *vertex = event->GetPrimaryVertex(index);
+		// Rank zero sends a unit direction. Renormalising it in the gun
+		// can change the last bit and hence the scattering of a track.
+		vertex->GetPrimary()->SetMomentumDirection(dir);
 		event->SetEventID(track.eventID);
-		event->GetPrimaryVertex()->SetWeight(track.weight);
+		vertex->SetWeight(track.weight);
 		if(track.eventID != prevEventID) {
 			setRandomSeedToTrack(track.eventID);
 			BLManager::getObject()->clearTrackIDMap();
@@ -746,18 +719,19 @@ nextEv:	while(next < count) {
 	requestSent = false; // because we are receiving the request we sent
 	log("nextBeamEvent receiving tracksMsg\n");
 	tracksMsg.recv(status);
-	log("nextBeamEvent sending getMsg\n");
-	getMsg.sendTo0(); // request next block of events while we work
-	requestSent = true; // because we just sent it
-	monitor.incrState(-1);
 	next = 0;
 	MPI_Get_count(&status,tracksMsg.datatype(),&count);
 	if(count == 0) {
+		monitor.incrState(-1);
 		log("nextBeamEvent returns, end of events received\n");
 		fflush(stdout);
 		fprintf(stderr,"End of Events Message Received -- Exiting\n");
 		return false;
 	}
+	// Prefetch only when there is work. The empty block is the last.
+	getMsg.sendTo0();
+	requestSent = true;
+	monitor.incrState(-1);
 	log("nextBeamEvent count=%d firstEv=%d\n",count,
 						tracksMsg.tracks[0].eventID);
 
@@ -783,6 +757,23 @@ void BLMPI::mainRankNonZero()
 	return;
 }
 
+// Keep the C and C++ streams valid. In particular a worker must still be
+// able to report a fatal error to rank zero with output suppressed.
+static void redirectWorkerOutput(int rank, bool enabled)
+{
+	char name[40];
+	snprintf(name,sizeof name,"rank%d.out",rank);
+	FILE *dest = fopen(enabled ? name : "/dev/null","w");
+	fflush(nullptr);
+	if(!dest || dup2(fileno(dest),STDOUT_FILENO) < 0 ||
+	            dup2(fileno(dest),STDERR_FILENO) < 0) {
+		fprintf(stderr,"Cannot redirect output on MPI rank %d\n",rank);
+		MPI_Abort(MPI_COMM_WORLD,99);
+		_exit(99);
+	}
+	fclose(dest);
+}
+
 void BLMPI::init(std::vector<G4String> &argV)
 {
 	if(!isMPI()) {
@@ -793,35 +784,37 @@ void BLMPI::init(std::vector<G4String> &argV)
 	startTime = BLTime::timems();
 	monitor.setState(0);	// startup
 
-	// MPI_Init -- convert G4String array to char* array
-	int argc = argV.size();
-	char **argv = new char *[argc+1];
-	for(int i=0; i<argc; ++i)
-		argv[i] = strdup(argV[i].c_str());
-	argv[argc] = 0;
+	// MPI may reorder argv. Keep the writable strings independent of argV.
+	std::vector<G4String> args(argV);
+	std::vector<char *> pointers;
+	for(auto &arg : args) pointers.push_back(arg.data());
+	pointers.push_back(nullptr);
+	int argc = args.size();
+	char **argv = pointers.data();
 	MPI_Init(&argc,&argv);
-	for(int i=0; i<argc; ++i)
-		delete argv[i];
-	delete argv;
 
 	MPI_Comm_rank(MPI_COMM_WORLD, &rank);
 	MPI_Comm_size(MPI_COMM_WORLD, &nRanks);
+	if(nRanks == 1) {
+		// No worker is available. Restore the serial conventions in BLMPI.hh
+		// before registering handlers or creating a worker communicator.
+		MPI_Finalize();
+		inMPI = -1;
+		rank = 1;
+		nRanks = 0;
+		Param.setParam("MPI_rank",-1);
+		printf("G4beamline: one MPI rank, running in serial mode\n");
+		return;
+	}
 	MPI_Comm_split(MPI_COMM_WORLD,(rank==0?MPI_UNDEFINED:0),rank,
 								&allWorkers);
-	BLAssert(nRanks > 1);
 
 	if(rank != 0) {
-		if(MPI_WorkerOutput != 0) {
-			char tmp[32];
-			sprintf(tmp,"rank%d.out",rank);
-			stdout = freopen(tmp,"w",stdout);
-			fclose(stderr);
-			stderr = fdopen(1,"w");
-			setvbuf(stderr,0,_IONBF,0);
-		} else {
-			fclose(stdout);
-			fclose(stderr);
-		}
+		// Command-line parameters are normally read later, after startup.
+		// Allow a job to suppress the startup log as well as tracking output.
+		for(size_t i=2; i<argV.size(); ++i)
+			if(argV[i] == "MPI_WorkerOutput=0") MPI_WorkerOutput = 0;
+		redirectWorkerOutput(rank,MPI_WorkerOutput != 0);
 	}
 
 	// This causes rank 0 to collapse multiple NTUple definitions.
@@ -879,29 +872,19 @@ void BLMPI::rank0BufferPrintf(G4String filename, const char *format, ...)
 	va_start(ap,format);
 	char tmp[MAX_PRINTF_CHARS];
 	int n=vsnprintf(tmp,MAX_PRINTF_CHARS,format,ap);
+	va_end(ap);
 	if(n < 0) return;
 	if(n > MAX_PRINTF_CHARS-1) n = MAX_PRINTF_CHARS-1;
 	WriteFileMsg &m = writeFiles[filename];
 	if(m.filename[0] == '\0') strcpy(m.filename,filename.c_str());
-	if(n+m.ndata >= MAX_DATA_CHARS) m.sendTo0();
+	if(n+m.ndata >= MAX_DATA_CHARS) m.flush();
 	strcpy(m.data+m.ndata,tmp);
 	m.ndata += n;
 }
 
 void BLMPI::rank0BufferFlush()
 {
-	std::map<G4String,WriteFileMsg>::iterator i;
-	for(i=writeFiles.begin(); i!=writeFiles.end(); ++i) {
-		if(i->second.ndata > 0) {
-			if(!isMPI() || rank == 0) {
-				FILE *f=BLWriteAsciiFile::fopen(i->second.filename);
-				fputs(i->second.data,f);
-			} else {
-				i->second.sendTo0();
-			}
-			i->second.ndata = 0;
-		}
-	}
+	for(auto &file : writeFiles) file.second.flush();
 }
 
 bool BLMPI::sumAllWorkers(double data[], int nData)
@@ -936,11 +919,13 @@ void BLMPI::main()
 	atexit(closeupAndExit99);
 
 	// get current (final) values of parameters
-	MPI_MaxTracksPerMsg = Param.getInt("MPI_MaxTracksPerMsg");
+	MPI_MaxTracksPerMsg = std::max(1,Param.getInt("MPI_MaxTracksPerMsg"));
 	MPI_GoalMsgPerSec = Param.getInt("MPI_GoalMsgPerSec");
 	MPI_PackNTuples = Param.getInt("MPI_PackNTuples");
 	MPI_IdleSleep = Param.getInt("MPI_IdleSleep");
-	MPI_WorkerOutput = Param.getInt("MPI_WorkerOutput");
+	int workerOutput = Param.getInt("MPI_WorkerOutput");
+	if(rank != 0 && (workerOutput != 0) != (MPI_WorkerOutput != 0))
+		redirectWorkerOutput(rank,workerOutput != 0);
 	MPI_Debug = Param.getInt("MPI_Debug");
 	alarmTime = Param.getInt("eventTimeLimit") * 2;
 	if(alarmTime < 60) alarmTime = 60;
@@ -961,6 +946,15 @@ void closeupAlarmhandler()
 void BLMPI::closeupAndExit(int value)
 {
 	BLAlarm::clear();
+	// If the dispatcher fails while workers are awaiting a reply, they
+	// cannot reach MPI_Finalize. Do not turn a fatal input or I/O error
+	// on rank zero into a deadlock. Normal shutdown drains all workers.
+	if(rank == 0 && value != 0 && nExiting < nRanks-1) {
+		fprintf(stderr,"g4beamline: simulation aborted on rank zero\n");
+		fflush(nullptr);
+		MPI_Abort(MPI_COMM_WORLD,value);
+		_exit(value);
+	}
 	BLAlarm::setCustomHandler(closeupAlarmhandler); // comes right back here
 	if(alarmTime < 600) alarmTime = 600;
 	BLAlarm::set(alarmTime);
@@ -981,19 +975,7 @@ void BLMPI::closeupAndExit(int value)
 
 	switch(state) { // all states flow into the next
 	case 0:	++state;
-		log("closeupAndExit state=0, discard incoming messages\n");
-		if(rank != 0) {
-			// discard any incoming messages
-			MPI_Status status;
-			for(;;) {
-			    int flag=0;
-			    MPI_Iprobe(0,ABORT_MSG,MPI_COMM_WORLD,&flag,&status);
-			    if(flag == 0) break;
-			    char data[32000];
-			    MPI_Recv(data,32000,MPI_CHAR,MPI_ANY_SOURCE,
-			    		MPI_ANY_TAG, MPI_COMM_WORLD, &status);
-			}
-		}
+		if(rank != 0) MPIBeam::drain();
 	case 1: ++state;
 		log("closeupAndExit state=%d, endRun\n",state-1);
 		BLAlarm::set(alarmTime);
@@ -1010,7 +992,7 @@ void BLMPI::closeupAndExit(int value)
 	case 2: ++state;
 		log("closeupAndExit state=%d, BLNTuple::summary\n",state-1);
 		BLAlarm::set(alarmTime);
-		plotMsg(true);
+		if(readyForOutput) plotMsg(true);
 		handleTraceNtuple(allTracksNTuple,0,0,0); // flush all buffers
 		BLNTuple::summary();
 	case 3: ++state;
@@ -1094,14 +1076,14 @@ void BLMPI::sendExceptionMessage(const char *origin, const char *code,
 {
 	BLAssert(rank > 0);
 
-	ExceptionMsg e;
-	strncpy(e.origin,origin,sizeof(e.origin));
-	strncpy(e.code,code,sizeof(e.code));
-	strncpy(e.severity,severity,sizeof(e.severity));
-	strncpy(e.description,description,sizeof(e.description));
+	ExceptionMsg e{};
+	strncpy(e.origin,origin,sizeof(e.origin)-1);
+	strncpy(e.code,code,sizeof(e.code)-1);
+	strncpy(e.severity,severity,sizeof(e.severity)-1);
+	strncpy(e.description,description,sizeof(e.description)-1);
 	e.eventID = eventID;
 	e.trackID = trackID;
-	strncpy(e.particleName,particleName,sizeof(e.particleName));
+	strncpy(e.particleName,particleName,sizeof(e.particleName)-1);
 	e.kineticEnergy = kineticEnergy;
 	e.abortProgram = (abortProgram ? 1 : 0);
 
@@ -1393,71 +1375,79 @@ int nPackTracks()
 	return current;
 }
 
-void sendBeamTracks(int dest)
+static bool readBeamTrack(Track &row)
 {
-	static int nev=0;
-	static std::vector<BeamTracksMsg*> msgVector;
-	if(msgVector.size() == 0) {
-		for(int i=0; i<BLMPI::getNranks(); ++i)
-			msgVector.push_back(new BeamTracksMsg());
-	}
-	BLAssert(dest > 0 && dest < BLMPI::getNranks());
-	BeamTracksMsg &msg = *msgVector[dest];
+	BLManager *manager=BLManager::getObject();
+	G4Event *event;
+	G4Track *track;
+	if(!BLRunManager::getObject()->getNextBeamEventAndTrack(&event,&track))
+		return false;
+	manager->incrEventsProcessed(event->GetEventID());
+	row.PDGid = track->GetDefinition()->GetPDGEncoding();
+	row.eventID = event->GetEventID();
+	row.trackID = manager->getPrimaryTrackID();
+	row.parentID = manager->getPrimaryParentID();
+	row.secondaryTrackID =
+				manager->getNextSecondaryTrackID();
+	G4ThreeVector pos = track->GetPosition();
+	row.position[0] = pos[0];
+	row.position[1] = pos[1];
+	row.position[2] = pos[2];
+	G4ThreeVector dir = track->GetMomentumDirection();
+	row.direction[0] = dir[0];
+	row.direction[1] = dir[1];
+	row.direction[2] = dir[2];
+	G4ThreeVector pol = track->GetPolarization();
+	row.polarization[0] = pol[0];
+	row.polarization[1] = pol[1];
+	row.polarization[2] = pol[2];
+	row.kineticEnergy = track->GetKineticEnergy();
+	row.time = track->GetGlobalTime();
+	row.weight = track->GetWeight();
+	delete event;
+	delete track;
+	return true;
+}
 
-	// make sure the previous message send is complete
-	int idle = msg.isIdle();
-	BLAssert(idle);
+// Each worker has at most one pending request. Keep one record of
+// look-ahead so that contiguous tracks of a single event stay on one
+// worker even for MPI_MaxTracksPerMsg=1. This preserves the event random
+// stream and the assignment of secondary track IDs without an unbounded
+// event buffer. Zero is a sentinel to drain waiting requests on early exit.
+static void sendBeamTracks(int dest, bool stop)
+{
+	static std::vector<BeamTracksMsg> msgVector(BLMPI::getNranks());
+	static std::deque<int> requests;
+	static Track next{};
+	static bool haveNext = false;
+	static int owner = 0;
+	if(dest) requests.push_back(dest);
+	while(!requests.empty()) {
+		auto request = owner && !stop ? std::find(requests.begin(),requests.end(),owner)
+		                              : requests.begin();
+		if(request == requests.end()) return;
+		dest = *request;
+		requests.erase(request);
+		BLAssert(dest > 0 && dest < BLMPI::getNranks());
+		BeamTracksMsg &msg = msgVector[dest];
+		msg.wait();
 
-	static BLManager *manager=BLManager::getObject();
-	static BLRunManager *runManager = BLRunManager::getObject();
-
-	int n, nPack=nPackTracks();
-	for(n=0; n<nPack; ++n) {
-		G4Event *event;
-		G4Track *track;
-		if(!runManager->getNextBeamEventAndTrack(&event,&track))
-			break;
-		manager->incrEventsProcessed(event->GetEventID());
-		msg.tracks[n].PDGid = track->GetDefinition()->GetPDGEncoding();
-		msg.tracks[n].eventID = event->GetEventID();
-		msg.tracks[n].trackID = manager->getPrimaryTrackID();
-		msg.tracks[n].parentID = manager->getPrimaryParentID();
-		msg.tracks[n].secondaryTrackID = 
-					manager->getNextSecondaryTrackID();
-		G4ThreeVector pos = track->GetPosition();
-		msg.tracks[n].position[0] = pos[0];
-		msg.tracks[n].position[1] = pos[1];
-		msg.tracks[n].position[2] = pos[2];
-		G4ThreeVector dir = track->GetMomentumDirection();
-		msg.tracks[n].direction[0] = dir[0];
-		msg.tracks[n].direction[1] = dir[1];
-		msg.tracks[n].direction[2] = dir[2];
-		G4ThreeVector pol = track->GetPolarization();
-		msg.tracks[n].polarization[0] = pol[0];
-		msg.tracks[n].polarization[1] = pol[1];
-		msg.tracks[n].polarization[2] = pol[2];
-		msg.tracks[n].kineticEnergy = track->GetKineticEnergy();
-		msg.tracks[n].time = track->GetGlobalTime();
-		msg.tracks[n].weight = track->GetWeight();
-		delete event;
-		delete track;
-	}
-
-	log("Send %d Beam Tracks to %d\n",n,dest);
-	monitor.incrState(1);
-	msg.send(dest,n);	// n=0 is OK, indicates no more beam tracks
-	++BeamTracksMsgCount;
-	monitor.incrState(-1);
-	if(n == 0) {
-		monitor.setState(4);
-		if(!sendKeepAlive) {
-			// tell all workers to send KeepAliveMsg-s to rank 0
-			for(int i=1; i<BLMPI::getNranks(); ++i) {
-				KeepAliveMsg m;
-				m.sendNoWait(i);
+		int n = 0;
+		if(!stop) {
+			const int limit = nPackTracks();
+			if(!haveNext) haveNext = readBeamTrack(next);
+			while(n < limit && haveNext) {
+				msg.tracks[n++] = next;
+				haveNext = readBeamTrack(next);
 			}
-			sendKeepAlive = true;
 		}
+		owner = n && haveNext && msg.tracks[n-1].eventID == next.eventID ? dest : 0;
+		log("Send %d Beam Tracks to %d\n",n,dest);
+		monitor.incrState(1);
+		msg.send(dest,n);  // n=0 indicates no more beam tracks
+		++BeamTracksMsgCount;
+		monitor.incrState(-1);
+		if(!n) monitor.setState(4);
 	}
 }
 
@@ -1523,36 +1513,30 @@ void plotMsg(bool force)
 
 void SumData::add(double d[], int nd)
 {
-	if(data == 0) {
-		data = new double[nd];
-		nData = nd;
-		for(int i=0; i<nd; ++i)
-			data[i] = 0.0;
-	}
-	BLAssert(nData == nd);
-	for(int i=0; i<nData; ++i)
+	if(nSum == 0) data.resize(nd);
+	BLAssert(static_cast<int>(data.size()) == nd);
+	for(int i=0; i<nd; ++i)
 		data[i] += d[i];
 	++nSum;
 }
 
 void SumData::getSum(double d[], int nd)
 {
-	if(data == 0) {
+	if(nSum == 0) {
 		G4Exception("SumData","No Workers Contributed Data",
 								JustWarning,"");
 		for(int i=0; i<nd; ++i)
 			d[i] = 0;
 		return;
 	}
-	BLAssert(nData == nd);
+	BLAssert(static_cast<int>(data.size()) == nd);
 	if(BLMPI::getNranks()-1 != nSum) {
 		char tmp[64];
 		sprintf(tmp,"%d workers out of %d",nSum,BLMPI::getNranks()-1);
 		G4Exception("SumData","Not All Workers Contributed Data",
 							JustWarning,tmp);
 	}
-	for(int i=0; i<nd; ++i)
-		d[i] = data[i];
+	std::copy(data.begin(),data.end(),d);
 }
 
 bool handleSumMessage(MPI_Status &status)
@@ -1561,11 +1545,10 @@ bool handleSumMessage(MPI_Status &status)
 	if(tag >= FIRST_SUM_TAG && tag < FIRST_NTUPLE_HANDLE) {
 		int nData;
 		MPI_Get_count(&status,MPI_DOUBLE,&nData);
-		double *data = new double[nData];
-		MPI_Recv(data,nData,MPI_DOUBLE,status.MPI_SOURCE,tag,
-						MPI_COMM_WORLD, &status); 
-		sumData[tag].add(data,nData); // create if not found
-		delete data;
+		std::vector<double> data(nData);
+		MPI_Recv(data.data(),nData,MPI_DOUBLE,status.MPI_SOURCE,tag,
+						MPI_COMM_WORLD, &status);
+		sumData[tag].add(data.data(),nData);
 		return true;
 	}
 
@@ -1617,12 +1600,8 @@ BLNTuple *MPINTupleHandler::create(G4String type, G4String category,
 		if(h != 0) {
 			return getNTuple(h);
 		}
-		BLNTupleHandler *prev = BLNTuple::getForceHandler();
-		BLNTuple::setForceHandler(0);
-		BLNTuple *ntuple = BLNTuple::create(type,category,
-							name,fields,filename);
-		BLAssert(ntuple != 0);
-		BLNTuple::setForceHandler(prev);
+		auto *ntuple = formatHandler(type)->create(type,category,name,fields,filename);
+		BLAssert(ntuple != nullptr);
 		name2handle[n] = nextHandle;
 		handle2NTuple[nextHandle] = ntuple;
 		++nextHandle;
@@ -1673,8 +1652,11 @@ void BLMPI::rank0BufferPrintf(G4String filename, const char *format, ...)
 {
 	va_list ap;
 	va_start(ap,format);
-	FILE *f=BLWriteAsciiFile::fopen(filename); // only calls fopen once
-	vfprintf(f,format,ap);
+	FILE *f=BLWriteAsciiFile::fopen(filename);
+	const int n = f ? vfprintf(f,format,ap) : -1;
+	va_end(ap);
+	if(n < 0 || fflush(f)!=0)
+		G4Exception("printf","Cannot write ASCII file",FatalException,filename.c_str());
 }
 
 void BLMPI::rank0BufferFlush()

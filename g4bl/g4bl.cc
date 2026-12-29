@@ -185,7 +185,7 @@ int main(int _argc, char *_argv[])
 	Geant4Data::printEnv();
 
 	// initialize and set up MPI, if appropriate.
-	// Sets stderr and stdout to /dev/null except for rank 0 or non-MPI.
+	// Redirects the worker logs before printing the startup messages.
 	BLMPI::init(argV);
 
 	// print my process ID (for g4blgui to properly terminate me)
@@ -286,7 +286,7 @@ int main(int _argc, char *_argv[])
 		G4Exception("main","Viewer and MPI",FatalException,
 				"Visualization cannot be used in MPI mode.");
 
-	BLMPI::scan();
+	BLMPI::inputComplete();
 
 	// verify that viewer did not change from command-line (because we
 	// disabled NTuple output files if viewer != none).

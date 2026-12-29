@@ -1,3 +1,4 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 //	BLTrackFile.cc
 /*
 This source file is part of G4beamline, http://g4beamline.muonsinc.com
@@ -17,6 +18,8 @@ http://www.gnu.org/copyleft/gpl.html
 */
 
 #include <string.h>
+#include <cmath>
+#include <limits>
 
 #include "globals.hh" // for G4Exception()
 #include "CLHEP/Units/SystemOfUnits.h"
@@ -137,6 +140,18 @@ BLTrackFileStatus BLTrackFile::write2(const G4ThreeVector& pos, G4double time,
 	return status;
 }
 
+bool BLTrackFile::validRecord(const double *data, int columns)
+{
+	if(columns < 11) return false;
+	for(int i=0; i<columns; ++i)
+		if(!std::isfinite(data[i])) return false;
+	for(int i=7; i<=10; ++i)
+		if(data[i] < std::numeric_limits<int>::min() ||
+		   data[i] > std::numeric_limits<int>::max() || std::trunc(data[i]) != data[i])
+			return false;
+	return data[9] >= 0;
+}
+
 BLTrackFileStatus BLTrackFile::read(G4ThreeVector& pos, G4double& time,
 			G4ThreeVector& momentum, int& PDGid, int& eventId,
 			int& trackId, int& parentId, G4double &weight)
@@ -169,7 +184,7 @@ BLTrackFileStatus BLTrackFile::read(G4ThreeVector& pos, G4double& time,
 	if(sscanf(line,"%lf%lf%lf%lf%lf%lf%lf%lf%lf%lf%lf%lf",
 				data+0,data+1,data+2,data+3,data+4,data+5,
 				data+6,data+7,data+8,data+9,data+10,
-				data+11) < 11) {
+				data+11) < 11 || !validRecord(data,12)) {
 		printf("BLTrackFile invalid input line (file abandoned): '%s'\n",
 				line);
 		fflush(stdout);
@@ -199,7 +214,8 @@ BLTrackFileStatus BLTrackFile::read2(G4ThreeVector& pos, G4double& time,
 			G4ThreeVector& bfield, G4ThreeVector& efield,
 			G4double& properTime, G4double& pathLength,
 			G4ThreeVector& polarization, G4ThreeVector& initialPos,
-			G4double& initialT, G4double& initialKE)
+			G4double& initialT, G4double& initialKE,
+			bool *hasPolarization)
 {
 	if(status == BLTF_DUMMY) return BLTF_ENDOFFILE;
 	if(status != BLTF_OK || mode != "r") return BLTF_ERROR;
@@ -223,7 +239,7 @@ BLTrackFileStatus BLTrackFile::read2(G4ThreeVector& pos, G4double& time,
 				data+17,data+18,data+19,data+20,data+21,
 				data+22,data+23,data+24,data+25,data+26,
 				data+27);
-	if(n != 12 && n != 28) {
+	if((n != 12 && n != 28) || !validRecord(data,n)) {
 		G4Exception("BLTrackFile input","Invalid data format",
 				JustWarning, "File Abandoned.");
 		status = BLTF_ERROR;
@@ -242,6 +258,7 @@ BLTrackFileStatus BLTrackFile::read2(G4ThreeVector& pos, G4double& time,
 	trackId = (int)data[9];
 	parentId = (int)data[10];
 	weight = data[11];
+	if(hasPolarization) *hasPolarization = (n == 28);
 	if(n == 28) {
 		bfield[0] = data[12]*tesla;
 		bfield[1] = data[13]*tesla;

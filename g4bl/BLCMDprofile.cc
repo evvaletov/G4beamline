@@ -1,3 +1,4 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 //	BLCMDprofile.cc
 /*
 This source file is part of G4beamline, http://g4beamline.muonsinc.com
@@ -17,6 +18,9 @@ http://www.gnu.org/copyleft/gpl.html
 */
 
 #include <vector>
+#include <climits>
+#include <cmath>
+#include <iterator>
 #include <stdio.h>
 
 #include <G4ParticleDefinition.hh>
@@ -44,7 +48,7 @@ class BLCMDprofile : public BLCommand, public BLCallback {
 		G4double n;
 		// end of data for sumAllWorkers
 		BLEvaluator eval;
-		G4double **M;
+		G4double *M[4];
 		G4ParticleDefinition *particle;
 		BLCoordinateType coordinateType;
 		Entry(G4double zpos, G4String& req, G4ParticleDefinition *pd,
@@ -52,14 +56,12 @@ class BLCMDprofile : public BLCommand, public BLCallback {
 							require(req), eval()
 			{ z=zpos; sumX=sumY=sumPx=sumPy=sumPz=sumPtot=sumW=0.0;
 			  n=0;
-			  M=new double*[4]; 
 			  M[0]=Mdata+0; M[1]=Mdata+4; M[2]=Mdata+8;
 			  M[3]=Mdata+12;
 			  for(int i=0; i<4; ++i) {
 			  	for(int j=0; j<4; ++j)
 			 		M[i][j]=0.0;
 			  }
-for(int k=0; k<12; ++k) BLAssert(Mdata[k] == 0.0);
 			  particle = pd;
 			  coordinateType = _coordinateType;
 			}
@@ -286,33 +288,40 @@ void BLCMDprofile::callback(int type)
 	
 	// one message per entry is too many messages and overwhelms rank 0
 	// so combine all entries into one call to sumAllWorkers() 
-	if(BLMPI::isMPI()) {
-		int ndata = entries.size()*24;
-		double *data = new double[ndata];
-		BLAssert(data != 0);
-		double *d=data;
-		for(unsigned i=0; i<entries.size(); ++i) {
-			Entry *e = entries[i];
-			for(int j=0; j<24; ++j)
-				*d++ = e->Mdata[j];
+	if(BLMPI::isMPI() && !entries.empty()) {
+		// Keep the wire order explicit. The scalars are not part of Mdata.
+		static constexpr G4double Entry::*scalars[] = {
+			&Entry::sumX, &Entry::sumY, &Entry::sumPx, &Entry::sumPy,
+			&Entry::sumPz, &Entry::sumPtot, &Entry::sumW, &Entry::n
+		};
+		constexpr size_t count = sizeof(Entry::Mdata)/sizeof(G4double)
+		                       + std::size(scalars);
+		BLAssert(entries.size() <= INT_MAX/count);
+		std::vector<double> data(entries.size()*count);
+		auto out = data.begin();
+		for(auto e : entries) {
+			for(double v : e->Mdata) *out++ = v;
+			for(auto member : scalars) *out++ = e->*member;
 		}
-		BLMPI::sumAllWorkers(data,ndata);
-		if(!printing) {
+		if(!BLMPI::sumAllWorkers(data.data(),static_cast<int>(data.size())))
 			return;
-		}
-		d=data;
-		for(unsigned i=0; i<entries.size(); ++i) {
-			Entry *e = entries[i];
-			for(int j=0; j<24; ++j) {
-				e->Mdata[j] = *d++;
-			}
+		auto in = data.begin();
+		for(auto e : entries) {
+			for(double &v : e->Mdata) v = *in++;
+			for(auto member : scalars) e->*member = *in++;
 		}
 	}
 
 	for(unsigned i=0; i<entries.size(); ++i) {
-		int n = entries[i]->n;
+		const G4double n = entries[i]->n;
 		G4double sumW = entries[i]->sumW;
-		if(n <= 0 || fabs(sumW) < 1.0e-12) continue;
+		// Normalised moments must be invariant under uniform rescaling.
+		if(n <= 0 || sumW == 0.0) continue;
+		if(!std::isfinite(sumW)) {
+			G4Exception("profile","Nonfinite statistical weight",JustWarning,
+			            "Skipping profile with a nonfinite sum of weights.");
+			continue;
+		}
 		G4double meanX = entries[i]->sumX/sumW;
 		G4double meanY = entries[i]->sumY/sumW;
 		G4double meanPx = entries[i]->sumPx/sumW;
@@ -348,7 +357,7 @@ void BLCMDprofile::callback(int type)
 		G4double betaX = M[0][0]*meanPz/mass/emitTrans;
 		G4double betaY= M[2][2]*meanPz/mass/emitTrans;
 		G4double betaTrans = (betaX+betaY)/2.0;
-		fprintf(fd,"%.1f %d %.3f %.3f %.3f %.3f %.4g %.4g %.4g %.4g %.4g %.4g %.4g %.4g %.4g %.4g\n",
+		fprintf(fd,"%.1f %.0f %.3f %.3f %.3f %.3f %.4g %.4g %.4g %.4g %.4g %.4g %.4g %.4g %.4g %.4g\n",
 			entries[i]->z,n,meanX,sigmaX,meanY,sigmaY,emitX,emitY,emitTrans,
 			betaX,betaY,betaTrans,alphaX,alphaY,alphaTrans,meanPtot/MeV);
 	}
