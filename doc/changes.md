@@ -25,6 +25,8 @@ The entrance owns a common face. The exit is excluded so that adjoining hard edg
 
 The physical aperture spans the specified angle. A full annulus cuts the bore from the iron without extending the aperture past the pole faces. The geometry test now samples both aperture and yoke. With `openAperture=1` on an ideal bend, only the iron is placed. The aperture field remains active. An element-specific `maxStep` cannot limit tracking in a volume that is absent. For adjacent magnets check the global step and integration parameters as well.
 
+As in 3.08, the aperture and iron share the placed element name. A command such as `totalenergy volumes=M` can therefore return two rows for M, in placement order. In a Geant4 extension, distinguish these volumes by their placement pointers. A lookup by name alone cannot distinguish the two parts.
+
 Place `cornerarc` after the sector when using centreline coordinates. For a bend rolled about the incoming beam, give the sector placement and `cornerarc` the same Z rotation. Use `z=$Zcl` for an element beginning at the end of the centreline arc. The three corner rotations and the final station now retain double precision. Small bends use the series for the angle between the chords. A nonzero rotation is retained in the coordinate transformation even below the former threshold of 10 nanoradians.
 
 ### Fringe field and multipoles
@@ -35,7 +37,7 @@ With `fringe=1` the argument of the Enge function is the outward distance along 
 
 The transverse variable in the multipole expansion is **inward** for either bend. It equals R minus the transverse radius. The metric factor along the arc is 1 − x_inward/R. It is one on a tangent. The expansion retains terms through degree three. The [independent calculation](../checks/sector/harmonics.py) reconstructs the field from a scalar potential instead of copying the component formulae.
 
-This model has limits. The nearer-end approximation can reverse the longitudinal derivative at the middle of a short magnet. A change of curvature at a face can give a jump away from the median plane, even in terms of degree two. `SolenoidalField` has hard ends. The polynomial is a local expansion, and the aperture and exterior cutoff truncate it. For overlapping ends or a continuous three-dimensional fringe use a suitable field map. The checks here do not establish the field of a particular physical magnet.
+This model has limits. The nearer-end approximation can reverse the longitudinal derivative at the middle of a short magnet. A change of curvature at a face can give a jump away from the reference orbit. It can occur at degree two off the median plane. With a skew quadrupole, the cubic longitudinal term can change even in the median plane. `SolenoidalField` has hard ends. The polynomial is a local expansion, and the aperture and exterior cutoff truncate it. For overlapping ends or a continuous three-dimensional fringe use a suitable field map. The checks here do not establish the field of a particular physical magnet.
 
 ### Tracking through a hard edge
 

@@ -59,7 +59,15 @@ The original test files remain available in the [3.08 import](https://github.com
 
 For the Geant4 11.5.0 comparison the compiler was GCC 14.4.1. The principal build used ROOT 6.42.02, Open MPI 5.0.0, GSL and FFTW. Both revised and historical suites must be read together with the integration study above.
 
-The 3.08 driver omits 093 and 096 because it marks `reweightprocess` and `emfactor` inoperative. Test 097 additionally requires MPI. In the build-only comparison, 006, 019, 062, 097, 101 and 111 fail. Five of these have the following signatures independent of the sector examples.
+| Program | Test files | Passed | Omitted | Failed |
+|---|---|---:|---:|---:|
+| Build-only 3.08 | 3.08 | 106 | 2 | 6 |
+| Revised | 3.08 | 103 | 2 | 9 |
+| Revised | Four updates described above | 107 | 2 | 5 |
+
+All three rows use ROOT 6.42.02 and MPI. The last two rows used exactly the same executable. With the 3.08 test files, test 047 reached the iteration limit in the tune and tests 048, 105 and 106 differed from their recorded references. The tighter settings resolved the tune. For test 105, both geometries agree with the analytic x to 0.00011 mm at all six step limits with the tighter settings.
+
+The 3.08 driver omits 093 and 096 because it marks `reweightprocess` and `emfactor` inoperative. Test 097 additionally requires MPI. In the build-only comparison, 006, 019, 062, 097, 101 and 111 fail. The revised program passes 097. For the remaining five, the detector file in 006, step log in 019, particle sample in 062, detector file in 101 and source file in 111 agree byte for byte with the build-only calculation. The failure signatures are as follows.
 
 | Test | Observation with Geant4 11.5.0 |
 |---|---|
@@ -70,3 +78,34 @@ The 3.08 driver omits 093 and 096 because it marks `reweightprocess` and `emfact
 | 111 | The Pu-238 example gives no decay records at the current default lifetime threshold. Changing the [radioactive-decay time threshold](https://geant4.web.cern.ch/documentation/pipelines/master/plg_html/PhysicsListGuide/hadronic/ui-commands.html) in an isolated run gave 512 records. The release leaves the physics default in place. |
 
 The original comparison for test 097 checks a subset of the quantities. The additional `compare_mpi.py` check compares all twelve columns and row multiplicities. With 10,000 incident particles it found 10,628 detector records in both serial and four-rank runs and no unmatched records.
+
+## Additional configurations
+
+The following rows use the same Linux x86-64 sources with different libraries. The original 11.0.2 row uses the unmodified program and tests from the 3.08 archive. All revised rows use the four test adjustments described above.
+
+| Program | Geant4 | ROOT | MPI | Passed | Omitted | Failed |
+|---|---|---|---|---:|---:|---:|
+| Revised | 11.5.0 | 6.40.06 | Off | 106 | 3 | 5 |
+| Original 3.08 | 11.0.2 | Off | Off | 104 | 8 | 2 |
+| Revised | 11.0.2 | Off | Off | 104 | 8 | 2 |
+
+With ROOT 6.40.06 the same five tests failed as with 6.42.02. Test 097 was omitted in the serial build. The 11.0.2 comparison used GCC 8.5.0, C++17, GSL and FFTW. The local Geant4 package exports an Intel compiler flag. In the revised build a compiler launcher removed `-diag-disable=10441` for GCC. The original and revised programs gave the same pass, fail or omission status for each test. The failing tests were 052 and 053.
+
+### Rectangular fields and a 90° change of coordinates
+
+Tests 052 and 053 tune a constant vertical magnetic field and then a constant longitudinal electric field. The former uses `fieldexpr` and the latter a Cartesian `fieldmap`. Both use `cornerarc` to describe the change of coordinates. Neither uses a sector magnet. In both tests the 198 MeV/c muon reaches the detector at x = 22.0527 mm with the original settings in Geant4 11.0.2. The stored values are 20.84 and 20.74 mm, respectively. For the 202 MeV/c muon, the original and revised results in test 053 differ by 0.0954 mm, within the 0.2 mm comparison tolerance. The outputs of test 052 agree byte for byte.
+
+An independent calculation gives x = 21.181639 mm for the 198 MeV/c muon. For initial momentum p in MeV/c the tuned reference radius is R = 500 mm at 200 MeV/c. The particle follows a circle of radius r = Rp/200 up to the plane of global x = R. There its transverse coordinate in the outgoing frame is `R − sqrt(2Rr − R²)` and its transverse momentum is `200 − p`. This momentum remains constant in the drifts and the accelerating gap. The drift lengths are `1000 − πR/2` and 499.5 mm. Across the 1000 mm gap the total energy varies linearly with distance, by the energy difference between muons of momenta 225 and 200 MeV/c. Integrate transverse momentum divided by longitudinal momentum over these three intervals to obtain the final coordinate.
+
+Keeping the 10 mm maximum step and using the five tighter controls gives 21.1815 mm for both revised calculations. The original program gives 21.1815 and 21.1816 mm. No changes were made to tests 052 and 053.
+
+## Separate integration tests
+
+The additional Python suite exercises the command-line programs and the installed libraries. It has 65 cases, including 27 for the sector magnets. It does not replace the 114 tests above.
+
+| Geant4 | ROOT | MPI | Passed | Skipped | Failed |
+|---|---|---|---:|---:|---:|
+| 11.5.0 | 6.42.02 | Open MPI 5.0.0 | 65 | 0 | 0 |
+| 11.5.0 | 6.40.06 | Off | 60 | 5 | 0 |
+
+The five skips require MPI. A separate 11.5.0 build applied only the sector and placed-detector corrections, together with their tests, to the build-only revision. All 27 sector cases and the eight regression tests containing a sector command or `cornerarc` passed. The eight tests are 035, 047, 048, 052, 053, 099, 105 and 106.
