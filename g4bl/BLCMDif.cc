@@ -1,3 +1,4 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 //	BLCMDif.cc
 /*
 This source file is part of G4beamline, http://g4beamline.muonsinc.com
@@ -117,6 +118,8 @@ int BLCMDif::command(BLArgumentVector& argv, BLArgumentMap& namedArgs)
 				continue;
 			} else if(line->find("elseif") == 0 &&
 					line->find_first_of(" \t") == 6) {
+				// A skipped inner block cannot select an outer branch.
+				if(level != 1) continue;
 				if(haveExecuted) {
 					skipping = true;
 					continue;

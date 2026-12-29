@@ -1,3 +1,4 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 //	BLCMDpillbox.cc
 /*
 This source file is part of G4beamline, http://g4beamline.muonsinc.com
@@ -324,17 +325,21 @@ int BLCMDpillbox::command(BLArgumentVector& argv, BLArgumentMap& namedArgs)
 	}
 
 	BLCMDpillbox *p = new BLCMDpillbox(defaultPillbox);
-	p->setName(argv[0]);
 	int retval = p->handleNamedArgs(namedArgs);
 
 	if(p->fieldMapFile != "") {
 		p->fieldMap = new BLFieldMap();
-		p->fieldMap->readFile(p->fieldMapFile);
+		if(!p->fieldMap->readFile(p->fieldMapFile)) {
+			delete p->fieldMap;
+			delete p;
+			return -1;
+		}
 	}
 
 	// check material exists
 	if(p->cavityMaterial.size() > 0) getMaterial(p->cavityMaterial);
 
+	p->setName(argv[0]);
 	p->print(argv[0]);
 
 	return retval;

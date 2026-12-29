@@ -1,3 +1,4 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 //	BLCMDrfdevice.cc
 /*
 This source file is part of G4beamline, http://g4beamline.muonsinc.com
@@ -659,7 +660,9 @@ BLCMDrfdevice::BLCMDrfdevice() : BLElement(), rfdeviceField()
                 "going zero crossing of the electric field, so generally phaseAcc=90 (degRF) is on-crest.\n\n"
 
                 "The timeOffset parameter, if set, fixes the overall global absolute timing of the cavity "
-                "relative to time=0 of the simulation.  If unspecified, 0degRF is determined via the "
+                "relative to time=0 of the simulation. When timeOffset and maxGradient "
+                "are specified without a fixed output, no timing particle is needed. "
+                "If unspecified, 0degRF is determined via the "
 		"timingMethod setting.  The default, timingMethod=atZlocal, defines 0degRF such that the "
                 "test particle will arrive at the timingAtZ=# location then.\n\n"
 
@@ -867,17 +870,21 @@ int BLCMDrfdevice::command(BLArgumentVector& argv, BLArgumentMap& namedArgs)
 
 	BLCMDrfdevice *p = new BLCMDrfdevice(defaultRFdevice);
 	p->state= ATWORKING_UNKNOWN;
-	p->setName(argv[0]);
 	int retval = p->handleNamedArgs(namedArgs);
 
 	if(p->fieldMapFile != "") {
 		p->fieldMap = new BLFieldMap();
-		p->fieldMap->readFile(p->fieldMapFile);
+		if(!p->fieldMap->readFile(p->fieldMapFile)) {
+			delete p->fieldMap;
+			delete p;
+			return -1;
+		}
 	}
 
 	// check material exists
 	if(p->cavityMaterial.size() > 0) getMaterial(p->cavityMaterial);
 
+	p->setName(argv[0]);
 	p->print(argv[0]);
 
 	return retval;
@@ -996,6 +1003,8 @@ void BLCMDrfdevice::argChanged()
         G4bool setYd= !isUndefined(autoTimingFixYdeflection);
 	G4bool setZ= !isUndefined(autoTimingZlocal);
 
+	if(setOffset && setOffsetIncr)
+		printError("rfdevice: cannot specify both timeOffset and timeIncrement");
 	if(setOffset)  whatFixed |= ATFIX_OFFSET;
 	if(setOffsetIncr)  whatFixed |= ATFIX_OFFSETINCR;
 	if(setGrad)  whatFixed |= ATFIX_GRADIENT;
@@ -1384,11 +1393,22 @@ G4bool BLCMDrfdevice::isOK()
 {
 	G4bool retval = true;
 
-	// verify all placed rfdeviceField-s have set their timeOffset 
+	// Without a timing particle the stepping callback never runs. Lock
+	// explicitly supplied values after any external tuning has finished.
 	std::vector<RFdeviceField *>::iterator i;
 	for(i=rfdeviceField.begin(); i!=rfdeviceField.end(); ++i) 
 	  {
-	    if((*i)->stateOfPlacement!=ATWORKING_DONE) 
+	    RFdeviceField &placement = **i;
+	    const BLCMDrfdevice &device = *placement.rfdevice;
+	    if(placement.stateOfPlacement == ATWORKING_UNKNOWN &&
+	       device.what2adjust == AUTOADJUST_UNNEEDED &&
+	       !(device.whatFixed & (ATFIX_ANYOUT | ATFIX_OFFSETINCR)) &&
+	       !isUndefined(device.maxGradient) && !isUndefined(device.timeOffset)) {
+		    placement.maxGradient = device.maxGradient;
+		    placement.timeOffset = device.timeOffset;
+		    placement.stateOfPlacement = ATWORKING_DONE;
+	    }
+	    if(placement.stateOfPlacement!=ATWORKING_DONE)
 	      {
 		printf("*** BLCMDrfdevice %s {%s->%s} has not determined everything\n",
 		       (*i)->getName().c_str(),
@@ -1418,9 +1438,6 @@ RFdeviceField::RFdeviceField(G4String& _name, BLCoordinateTransform& _global2loc
 			BLElementField(), BLManager::SteppingAction()
 {
 	name = _name;
-	stateOfPlacement= ATWORKING_UNKNOWN;
-	maxGradient= BLCommand::undefined();
-	timeOffset= BLCommand::undefined();
 	redo= 0;
 
 	rfdevice = _rfdevice;
@@ -1430,8 +1447,6 @@ RFdeviceField::RFdeviceField(G4String& _name, BLCoordinateTransform& _global2loc
 
 	//use rfdevicefield #s if available, then rfdevice #s, then safe values
 
-	timeCount = 0;
-	validSaveTrack = false;
 	fieldMap = rfdevice->fieldMap;
 
 	if(global2local.isRotated()) {
@@ -1455,18 +1470,8 @@ RFdeviceField::RFdeviceField(G4String& _name, BLCoordinateTransform& _global2loc
 		}
 	}
 
-        sprintf(pbname,"%s",getName().c_str());
-        int timeCount000= 0;         
-        G4bool revisited_timingZero= false;   
-        double timingZero= 0;           
-        double timingPhase= 0;           
-        double timingZeroStep= 0;         
-        double timingPhaseStep= 0;   
-        double timingGrad= 0;       
-        double timingGradStep=0;      
-        int cycle= 0;              
-        double ampl= 0;               
-        double drift= 0;                 
+	snprintf(pbname,sizeof(pbname),"%s",getName().c_str());
+	reset();
 }
 
 
@@ -1479,17 +1484,12 @@ void RFdeviceField::reset()
 	timeCount = 0;
 	validSaveTrack = false;
 
-        int timeCount000= 0;         
-        G4bool revisited_timingZero= false;   
-        double timingZero= 0;           
-        double timingPhase= 0;           
-        double timingZeroStep= 0;         
-        double timingPhaseStep= 0;   
-        double timingGrad= 0;       
-        double timingGradStep=0;      
-        int cycle= 0;              
-        double ampl= 0;               
-        double drift= 0;                 
+	timeCount000 = 0;
+	revisited_timingZero = false;
+	timingZero = timingPhase = timingZeroStep = timingPhaseStep = 0;
+	timingGrad = timingGradStep = 0;
+	cycle = 0;
+	ampl = drift = 0;
 }
 
 

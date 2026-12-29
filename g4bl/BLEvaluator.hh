@@ -1,5 +1,5 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 //	BLEvaluator.hh
-//#define UNARY_MINUS_OK // As of CLHEP 2.1.3.1 it is OK, 2.1.1.0 not
 
 #ifndef BLEVALUATOR_HH
 #define BLEVALUATOR_HH
@@ -7,7 +7,6 @@
 #include <stdio.h>
 #include <math.h>
 #include <string.h>
-#include <ctype.h>
 #include <limits>
 #include "CLHEP/Evaluator/Evaluator.h"
 
@@ -30,7 +29,7 @@ using namespace CLHEP;
  *	Uses HepTool::Evaluator, but fixes up a few minor bugs:
  *		automatically calls setStdMath()
  *		adds floor(x), ceil(x), if(test,trueVal,falseVal)
- *		fixes unary +/- by enclosing them in parens
+ *		leaves unary signs and signed exponents to CLHEP
  *
  *	NOTE: This is expensive, and should not be used during tracking unless
  *	unavoidable.
@@ -54,78 +53,17 @@ public:
 	/// evaluate() will evaluate the expression.
 	/// returns NAN if the expression is not valid (use either isOK() or
 	/// std::isnan(double) from <cmath> to check).
-#ifdef UNARY_MINUS_OK
 	double evaluate(const char *e) {
-		double v = HepTool::Evaluator::evaluate(e);
+		double v = HepTool::Evaluator::evaluate(e ? e : "");
 		if(status() != OK) v = std::numeric_limits<double>::quiet_NaN();
 		return v;
 	}
-#else //UNARY_MINUS_OK
-	double evaluate(const char *expression) {
-		char out[1024];
-		BLAssert(strlen(expression) < sizeof(out));
-		// remove whitespace (simpler parsing below)
-		int j=0;
-		for(int i=0; expression[i]!='\0'; ++i)
-			if(!isspace(expression[i])) out[j++] = expression[i];
-		out[j] = '\0';
-		// Workaround for serious bug in HepTool::Evaluator --
-		// it can only handle a unary +/- after a '(', so
-		// put parens around unary +/-
-		bool again=false;
-		do {
-		    again = false;
-		    //@ char *in = strdup(out); -- not in Windows
-		    char *in = new char[strlen(out)+1];
-		    strcpy(in,out); // copies out to in
-		    //@ 
-		    j = 0;
-		    char prev=' ';
-		    for(int i=0; in[i]!='\0'; ++i) {
-			char c = in[i];
-			if((c == '-' || c == '+') && isopchar(prev)) {
-				again = true;
-				out[j++] = '(';
-				out[j++] = c;
-				++i;
-				int level = 0;
-				while(isumchar(in[i]) || level > 0) {
-				    if(in[i] == '(')
-					++level;
-				    if(in[i] == ')')
-					--level;
-				    // unary +/- after operator -- copy now,
-				    // handle during next loop (again = true)
-				    // (^ is the only op with higher precedence)
-				    if(in[i]=='^' && (in[i+1]=='-' ||
-				    				in[i+1]=='+'))
-					out[j++] = in[i++];
-				    out[j++] = in[i++];
-				}
-				c = ')';
-				--i;
-			}
-			prev = out[j++] = c;
-		    }
-		    BLAssert((unsigned)j < sizeof(out));
-		    out[j] = '\0';
-		    // if empty or all whitespace, force invalid
-		    if(j == 0) strcpy(out,"x+-*/y");
-		    free(in);
-		} while(again);
-
-		double v = HepTool::Evaluator::evaluate(out);
-		if(status() != OK) v = std::numeric_limits<double>::quiet_NaN();
-//printf("BLEvaluator::evaluate: expr='%s' out='%s' v=%.6f\n",expression,out,v);
-		return v;
-	}
-#endif //UNARY_MINUS_OK
 
 	/// isOK() returns true if the previous call to evaluate() succeeded.
 	bool isOK() { return status() == OK; }
 
 #ifndef NO_GEANT4
-	/// setTrackVariables() devines variables in the evaluator
+	/// setTrackVariables() defines variables in the evaluator
 	/// corresponding to the usual track variables. These can then
 	/// be used in expressions.
 	void setTrackVariables(const G4Track *track, BLCoordinateType coordType,
@@ -187,19 +125,6 @@ public:
 		}
 	}
 #endif // NO_GEANT4
-
-	/// isidchar() returns true if the char is valid for an identifier.
-	bool isidchar(char c) { return isalnum(c) || c == '_'; }
-
-	/// isopchar() returns true if the character is an operator (no parens)
-	bool isopchar(char c) { return c=='+' || c=='-' || c=='*' || c=='/' ||
-					c=='^' || c=='<' || c=='>' || c=='!' ||
-					c=='|' || c=='&' || c=='=' || c=='%'; }
-
-	/// isumchar() returns true if the char should be inside the parens
-	/// generated to surround the unary minus (parens matched in evaluate())
-	bool isumchar(char c) { return isidchar(c) || c=='.' ||
-					c=='^' || c=='(' || c==')'; }
 };
 
 #endif // BLEVALUATOR_HH
