@@ -1,3 +1,4 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 //	BLCMDprintfield.cc
 /*
 This source file is part of G4beamline, http://g4beamline.muonsinc.com
@@ -105,7 +106,8 @@ BLCMDprintfield::BLCMDprintfield()
 		"in a 2-d table.\n"
 		"Any coordinate plane can be printed (XY ... ZT).\n"
 		"For type=grid or type=cylinder, writes a file in fieldmap\n"
-		"format.\n"
+		"format sampled at t=0. A cylindrical map includes Bphi\n"
+		"when nonzero (R Z Br Bz Bphi Er Ez).\n"
 		"Global coordinates are used.\n"
 		"Units are Tesla for B and MV/meter for E.\n\n"
 		"This command is not placed into the geometry.\n\n"
@@ -198,6 +200,7 @@ void BLCMDprintfield::defineNamedArgs()
 void BLCMDprintfield::callback(int callback_type)
 {
 	G4cout.flush();
+	const int errors = getErrorCount();
 
 	// get 1 field value, so warning is printed here, not in loop
 	BLGlobalField *gf = BLGlobalField::getObject();
@@ -218,6 +221,10 @@ void BLCMDprintfield::callback(int callback_type)
 
 	fflush(stdout);
 
+	// Callbacks run after the main input error check. A failed write
+	// must give the same nonzero exit status as an invalid request.
+	if(getErrorCount() != errors)
+		G4Exception("printfield","Output failed",FatalException,file.c_str());
 	if(exit)
 		G4Exception("printfield","Exiting",FatalException,"");
 }
@@ -271,8 +278,8 @@ void BLCMDprintfield::do_print()
 	}
 	printf("\n           ");
 	for(int col=0; col<ncol; ++col) {
-		char tmp[16];
-		sprintf(tmp,"%c=%.3f",colname,pos[icol]);
+		char tmp[32];
+		snprintf(tmp,sizeof(tmp),"%c=%.3f",colname,pos[icol]);
 		printf("%11.11s",tmp);
 		pos[icol] += dcol;
 	}
@@ -357,18 +364,20 @@ void BLCMDprintfield::do_grid()
 		return;
 	}
 	BLFieldMap fm;
-	fm.createGridMap(X0,Y0,Z0,dX,dY,dZ,nX,nY,nZ,BLGlobalField::getObject());
-	fm.writeFile(file, comment);
+	if(!fm.createGridMap(X0,Y0,Z0,dX,dY,dZ,nX,nY,nZ,BLGlobalField::getObject())
+	   || !fm.writeFile(file,comment))
+		printError("printfield: could not write grid map");
 }
 
 void BLCMDprintfield::do_cylinder()
 {
-	if(file == "" || nR <= 0 || nZ <= 0 || dR <= 0.0) {
+	if(file == "" || nR <= 0 || nZ <= 0 || dR <= 0.0 || dZ <= 0.0) {
 		printError("printfield type=cylinder: invalid arguments\n");
 		return;
 	}
 	BLFieldMap fm;
-	fm.createCylinderMap(Z0,dR,dZ,nR,nZ, BLGlobalField::getObject());
-	fm.writeFile(file, comment);
+	if(!fm.createCylinderMap(Z0,dR,dZ,nR,nZ,BLGlobalField::getObject())
+	   || !fm.writeFile(file,comment))
+		printError("printfield: could not write cylinder map");
 }
 

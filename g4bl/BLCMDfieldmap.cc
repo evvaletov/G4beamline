@@ -1,3 +1,4 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 //	BLCMDfieldmap.cc
 /*
 This source file is part of G4beamline, http://g4beamline.muonsinc.com
@@ -125,7 +126,10 @@ BLCMDfieldmap::BLCMDfieldmap() : BLElement()
 	setDescription("Reads an input file in BLFieldMap format to define "
 		"E and/or B fields, optionally with time dependence. "
 		"See the Users Guide for a description of the BLFieldMap "
-		"format.\n\n"
+		"format. Cylindrical data rows with Bphi have the order "
+		"R Z Br Bz Bphi Er Ez. Use data columns=R,Z,Br,Bz,Bphi "
+		"for a magnetic map with five columns. The optional line "
+		"require Bphi prevents a 3.08 reader from treating Bphi as Er.\n\n"
 		"This field must be placed (via the place command); that "
 		"specifies where (x=0,y=0,z=0) is located in the parent. "
 		"Note that front=1 can NOT be used to place this field.");
@@ -160,12 +164,16 @@ int BLCMDfieldmap::command(BLArgumentVector& argv, BLArgumentMap& namedArgs)
 	}
 
 	BLCMDfieldmap *t = new BLCMDfieldmap(defaultFieldMapCmd);
-	t->setName(argv[0]);
 	int retval = t->handleNamedArgs(namedArgs);
 
 	t->map = new BLFieldMap();
-	t->map->readFile(t->filename);
+	if(!t->map->readFile(t->filename)) {
+		delete t->map;
+		delete t;
+		return -1;
+	}
 
+	t->setName(argv[0]);
 	t->print(argv[0]);
 
 	return retval;

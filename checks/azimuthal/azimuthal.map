@@ -1,0 +1,9 @@
+# Requires Bphi support. An unmodified 3.08 reads column 5 as Er.
+# Seven values per row, in the order R Z Br Bz Bphi Er Ez.
+# Coordinates in mm, B in T and E in MV/m.
+cylinder nR=2 nZ=2 dR=20 dZ=20 Z0=0
+data
+0  0  0 0 0    0 0
+20 0  0 0 0.06 0 0
+0  20 0 0 0    0 0
+20 20 0 0 0.06 0 0

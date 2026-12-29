@@ -1,3 +1,4 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 //	BLCMDfieldexpr.cc
 /*
 This source file is part of G4beamline, http://g4beamline.muonsinc.com
@@ -16,7 +17,9 @@ GNU General Public License for more details.
 http://www.gnu.org/copyleft/gpl.html
 */
 
-#include <fstream>
+#include <algorithm>
+#include <cmath>
+#include <vector>
 #include <string.h>
 #include <ctype.h>
 
@@ -64,7 +67,7 @@ class BLCMDfieldexpr : public BLElement {
 	G4double tolerance;
 	BLFieldMap *map;
 	friend class FieldComputation;
-	void handleTimeDependence();
+	bool handleTimeDependence(const G4String &name);
 	BLEvaluator eval;
 public:
 	/// Default constructor. Defines the command, args, etc.
@@ -132,7 +135,7 @@ public:
 	G4double evaluateAndCheck(G4String e) {
 		if(e.size() == 0) return 0.0;
 		G4double v=eval.evaluate(e.c_str());
-		if(!eval.isOK()) {
+		if(!eval.isOK() || !std::isfinite(v)) {
 			G4Exception("fieldexpr","Invalid Expression",
 				FatalException,e.c_str());
 		}
@@ -190,7 +193,7 @@ BLCMDfieldexpr::BLCMDfieldexpr() : BLElement()
 		"height for a box. Units are Tesla, MegaVolts/meter, mm, and "
 		"ns. Expressions for the field components can use {x,y,z} for "
 		"a box or {z,r} for a cylinder; the time expression can use "
-		"{t}. If present, the time expression multiples all "
+		"{t}. If present, the time expression multiplies all "
 		"components.\n\n"
 		"Expressions can use all C operators except ?:, and x^n is x "
 		"to the nth power (n integer). The following functions are "
@@ -271,48 +274,59 @@ int BLCMDfieldexpr::command(BLArgumentVector& argv, BLArgumentMap& namedArgs)
 	}
 
 	BLCMDfieldexpr *t = new BLCMDfieldexpr(defaultBLCMDfieldexpr);
-	t->setName(argv[0]);
-	int retval = t->handleNamedArgs(namedArgs);
+	if(t->handleNamedArgs(namedArgs) != 0) return -1;
 
-	FieldComputation *p = new FieldComputation(t);
-	t->map = new BLFieldMap();
-
-	// check error; if necessary, double # map points in each dimension.
-	double err=0.0;
-	int ntot=0;
-	for(;;) {
-	    if(t->radius > 0.0) {
-		t->map->createCylinderMap(-t->length/2,t->radius/(t->nR-1),
-			t->length/(t->nZ-1),t->nR,t->nZ,p);
-		ntot = t->nR*t->nZ;
-	    } else {
-		t->map->createGridMap(-t->width/2,-t->height/2,-t->length/2,
-			t->width/(t->nX-1),t->height/(t->nY-1),
-			t->length/(t->nZ-1),t->nX,t->nY,t->nZ,p);
-		ntot = t->nX*t->nY*t->nZ;
-	    }
-	    err = t->maxError(p);
-	    printf("fieldexpr %s: Map %d points  Max Relative Error = %.4f\n",
-			    t->getName().c_str(),ntot,err);
-	    if(err <= t->tolerance || ntot >= 1000000)
-		    break;
-	    if(t->radius > 0.0) {
-		t->nR = (t->nR-1)*2 + 1;
-		t->nZ = (t->nZ-1)*2 + 1;
-	    } else {
-		t->nX = (t->nX-1)*2 + 1;
-		t->nY = (t->nY-1)*2 + 1;
-		t->nZ = (t->nZ-1)*2 + 1;
-	    }
+	const bool cylinder = t->radius > 0.0;
+	if(t->nZ < 2 || (cylinder ? t->nR < 2 : t->nX < 2 || t->nY < 2) ||
+	   !(t->tolerance >= 0.0) || !std::isfinite(t->tolerance)) {
+		printError("fieldexpr: need at least two points per axis and a nonnegative tolerance");
+		return -1;
+	}
+	if(!t->time.empty() && (t->nT < 2 || !(t->tmax > t->tmin))) {
+		printError("fieldexpr: time requires nT >= 2 and tmax > tmin");
+		return -1;
 	}
 
-	delete p;
-
-	t->handleTimeDependence();
-
+	// Register the element only after building a usable map. Its tunable
+	// arguments have process lifetime, as in the other element commands.
+	FieldComputation field(t);
+	t->map = new BLFieldMap();
+	for(;;) {
+		const double dz = t->length/(t->nZ-1);
+		const bool valid = cylinder ?
+			t->map->createCylinderMap(-t->length/2,t->radius/(t->nR-1),
+			                          dz,t->nR,t->nZ,&field) :
+			t->map->createGridMap(-t->width/2,-t->height/2,-t->length/2,
+			                      t->width/(t->nX-1),t->height/(t->nY-1),
+			                      dz,t->nX,t->nY,t->nZ,&field);
+		if(!valid) {
+			delete t->map;
+			t->map = nullptr;
+			printError("fieldexpr: invalid dimensions or field samples");
+			return -1;
+		}
+		const int total = (cylinder ? t->nR : t->nX*t->nY)*t->nZ;
+		const double error = t->maxError(&field);
+		printf("fieldexpr %s: Map %d points  Max Relative Error = %.4f\n",
+		       argv[0].c_str(),total,error);
+		if(error <= t->tolerance || total >= 1000000) break;
+		if(cylinder) {
+			t->nR = (t->nR-1)*2 + 1;
+		} else {
+			t->nX = (t->nX-1)*2 + 1;
+			t->nY = (t->nY-1)*2 + 1;
+		}
+		t->nZ = (t->nZ-1)*2 + 1;
+	}
+	if(!t->handleTimeDependence(argv[0])) {
+		delete t->map;
+		t->map = nullptr;
+		printError("fieldexpr: invalid time samples");
+		return -1;
+	}
+	t->setName(argv[0]);
 	t->print(argv[0]);
-
-	return retval;
+	return 0;
 }
 
 void BLCMDfieldexpr::defineNamedArgs()
@@ -341,8 +355,8 @@ void BLCMDfieldexpr::defineNamedArgs()
 	argDouble(width,"width","Width of rectangular field map (mm).",mm,"",false);
 	argDouble(height,"height","Height of rectangular field map (mm).",mm,"",false);
 	argDouble(radius,"radius","Radius of cylindrical field map (mm).",mm,"",false);
-	argDouble(tmin,"tmin","Minimum value of t (ns).",mm,"",false);
-	argDouble(tmax,"tmax","Maximum value of t (ns).",mm,"",false);
+	argDouble(tmin,"tmin","Minimum value of t (ns).",ns,"",false);
+	argDouble(tmax,"tmax","Maximum value of t (ns).",ns,"",false);
 }
 
 void BLCMDfieldexpr::construct(G4RotationMatrix *relativeRotation,
@@ -378,42 +392,36 @@ void BLCMDfieldexpr::construct(G4RotationMatrix *relativeRotation,
 		thisname.c_str(),parentName.c_str(),relativePosition[2]);
 }
 
-void BLCMDfieldexpr::handleTimeDependence()
+bool BLCMDfieldexpr::handleTimeDependence(const G4String &name)
 {
-	if(time != "" && nT > 1) {
-		static BLEvaluator e;
-		double *t, *f;
-		for(;;) {
-			double dt = (tmax - tmin) / (nT-1);
-			t = new double[nT];
-			f = new double[nT];
-			for(int i=0; i<nT; ++i) {
-				t[i] = tmin + dt*i;
-				e.setVariable("t",t[i]);
-				f[i] = e.evaluate(time);
-				checkValidExpr(e,time+"A");
-			}
-			// check error, double nT if needed
-			double err=0.0;
-			double v=tmin+dt/2.0;
-			for(int i=0; i<nT-1; ++i) {
-				e.setVariable("t",v);
-				double d = (f[i]+f[i+1])/2.0 - e.evaluate(time);
-				checkValidExpr(e,time+"B");
-				if(fabs(d) > err) err = fabs(d);
-				v += dt;
-			}
-	    		printf("fieldexpr %s: Time %d points  Max Relative Error=%.4f\n",
-			    getName().c_str(),nT,err);
-			if(err <= tolerance || nT > 1000000)
-				break;
-			nT = (nT-1)*2 + 1;
-			delete[] t;
-			delete[] f;
+	if(time.empty()) return true;
+	BLEvaluator e;
+	auto factor = [&](double t) {
+		e.setVariable("t",t);
+		const double value = e.evaluate(time);
+		checkValidExpr(e,time);
+		return value;
+	};
+	for(;;) {
+		const double dt = (tmax-tmin)/(nT-1);
+		if(!std::isfinite(dt) || dt <= 0.0) return false;
+		std::vector<double> t(nT), f(nT);
+		for(int i=0; i<nT; ++i) {
+			t[i] = tmin + dt*i;
+			f[i] = factor(t[i]);
+			if(!std::isfinite(f[i])) return false;
 		}
-		map->createTimeDependence(nT,t,f,f);
-		delete[] t;
-		delete[] f;
+		double err = 0.0;
+		for(int i=0; i<nT-1; ++i) {
+			const double d = (f[i]+f[i+1])/2.0 - factor(t[i]+dt/2.0);
+			if(!std::isfinite(d)) return false;
+			err = std::max(err,std::abs(d));
+		}
+		printf("fieldexpr %s: Time %d points  Max Absolute Error = %.4f\n",
+		       name.c_str(),nT,err);
+		if(err <= tolerance || nT >= 1000000)
+			return map->createTimeDependence(nT,t.data(),f.data(),f.data());
+		nT = (nT-1)*2 + 1;
 	}
 }
 

@@ -1,0 +1,11 @@
+# Run once with the defaults, then with map=resampled.map out=second.txt save=0
+param -unset map=azimuthal.map out=first.txt save=1
+param histoFile="" worldMaterial=Vacuum
+physics FTFP_BERT doStochastics=0
+beam gaussian particle=proton nEvents=1 beamZ=-10
+fieldmap F filename=$map
+place F z=0
+probefield "10 0 10" "0 10 10" "-10 0 10" "0 -10 10" "4.5 6 10" inputFile="" outputFile=$out
+if $save
+    printfield type=cylinder file=resampled.map nR=4 nZ=4 dR=5 dZ=5 Z0=0
+endif

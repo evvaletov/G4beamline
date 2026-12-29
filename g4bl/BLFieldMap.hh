@@ -1,3 +1,4 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 //	BLFieldMap.hh
 /*
 This source file is part of G4beamline, http://g4beamline.muonsinc.com
@@ -18,6 +19,7 @@ http://www.gnu.org/copyleft/gpl.html
 #ifndef BLFIELDMAP_HH
 #define BLFIELDMAP_HH
 
+#include <memory>
 #include "globals.hh"
 #include "BLCommand.hh"
 
@@ -48,10 +50,11 @@ http://www.gnu.org/copyleft/gpl.html
  *	a zero field, but that is usually OK as long as the map extends far
  *	enough along Z to include the nonzero field region.
  *
- *	NOTE: this class implements Bz, Br, and Bphi for a cylindrical
- *	map created via createCylerndarMap(). It only supports Bz and Br
- *	when read from a file. When writing to a file, Bphi is ignored.
- *
+ *	Cylindrical maps can store Br, Bz, Bphi, Er and Ez. Use the same
+ *	azimuth convention as atan2(y,x). Supply zero transverse fields on
+ *	the axis for a regular, axially symmetric field. All interpolated
+ *	directions require at least two points at a positive spacing. The
+ *	upper boundary in each coordinate is excluded, as in test002.
  *
  *	Input File format:
  *	Blank lines, and lines beginning with # or * are comments. Lines
@@ -62,19 +65,20 @@ http://www.gnu.org/copyleft/gpl.html
  *	The input file starts with a set of commands to define the parameters
  *	of the map, followed by blocks of lines containing the values of the
  *	field components. The field component names depend on the type of map
- *	(grid: Bx,By,Bz,Ex,Ey,Ez; cylinder: Br,Bz,Er,Ez).
+ *	(grid: Bx,By,Bz,Ex,Ey,Ez; cylinder: Br,Bz,Bphi,Er,Ez).
  *	Each command has a specific list of arguments to define parameters
  *	of the map.
  *
- *	BEWARE: the parsing is not exhaustive. For instance, invalid arguments
- *	are silently ignored (which means you must verify the spelling and 
- *	capitalization of argument names). Correct inputs will yield correct
- *	results, but invalid inputs may not be detected and may yield
- *	seemingly-correct but unintended results.
+ *	Map command and argument names are case sensitive. Integer arguments
+ *	are decimal. Supply one pointwise data section or named component
+ *	blocks. Do not combine the two formats.
+ *	The last node on each axis is an interpolation endpoint. Lookup
+ *	uses the half-open interval [first,last), as in 3.08. Reflected
+ *	coordinates use the same test after taking the absolute value.
  *
  *	The first command is usually a param command, which has the following
  *	arguments:
- *		maxline	The maximum number of characters per line (default=1023)
+ *		maxline	Line limit including the final NUL (default=1024, minimum 80)
  *		current	The current corresponding to this map (default=1.0)
  *		gradient The gradient corresponding to the map (default=1.0)
  *		normE	A normalization factor for E components (default=1.0)
@@ -101,7 +105,8 @@ http://www.gnu.org/copyleft/gpl.html
  *		extendY flip=...
  *		extendZ flip=...
  *	These commands permit a half-map to be extended to the full map
- *	around X=0, Y=0, or Z=0 respectively. The optional flip argument is a 
+ *	around X=0, Y=0, or Z=0 respectively. The corresponding tabulated
+ *	coordinate must be nonnegative. The optional flip argument is a
  *	comma-separated list of field components whose signs will be inverted
  *	for negative values of the coordinate. For example, "extendZ flip=Bx,Ex"
  *	means the map from Z=0 to Z=(nZ-1)*dZ is extended symmetrically around
@@ -122,14 +127,16 @@ http://www.gnu.org/copyleft/gpl.html
  *	After the cylinder command, the following optional commands can be 
  *	given:
  *		extendZ flip=...
- *	This command behaves the same as for the grid map.
+ *	This reflects Z about zero. For example, extendZ flip=Bphi,Er
+ *	changes the signs of Bphi and Er for negative Z.
  *
  *	After the commands, each block consists of a line containing the
  *	name of the field component, followed by the lines of the block.
  *	The values within a line can be separated by whitespace or a ','
  *	followed by optional whitespace.
  *	Field components that are not given are set to 0.0 everywhere.
- *	Missing values will be considered to be 0.0.
+ *	Short rows are padded on the right with zeros. Supply all rows.
+ *	Use one header per component. The grid order is X fastest, Z slowest.
  *	For grid maps the first block is for Z=Z0, and successive blocks 
  *	increment Z by dZ; the first line in a block is for Y=Y0 and the
  *	first column in each line is for X=X0.
@@ -141,19 +148,31 @@ http://www.gnu.org/copyleft/gpl.html
  *	followed by the individual points of the map, one per line. 
  *	for a grid field, each line contains values for
  *	X,Y,Z,Bx,By,Bz,Ex,Ey,Ez separated by either a comma and optional
- *	whitespece or by whitespace. for a cylinder field each line contains
- *	values for R,Z,Br,Bz,Er,Ez. The order of the points does not matter;
+ *	whitespace or by whitespace alone. In a cylinder map use
+ *	R,Z,Br[,Bz[,Er[,Ez]]] or R,Z,Br,Bz,Bphi,Er,Ez. A fifth value
+ *	alone retains its original meaning Er. For magnetic data only,
+ *	specify "data columns=R,Z,Br,Bz,Bphi" and give five values per
+ *	point. The writer first emits "require Bphi" so that a 3.08
+ *	reader stops before mistaking Bphi for Er. It then writes
+ *	"data columns=R,Z,Br,Bz,Bphi,Er,Ez"
+ *	and includes zeros for absent electric fields when Bphi is stored.
+ *	Use a reader supporting Bphi for those files. Do not mix the two
+ *	column orders within a data section. The order of points is arbitrary,
  *	omitted grid points will be 0.0, and for duplicates the last entry
- *	wins. If there is no E field, the Ex,Ey,Ez or Er,Ez entries should
- *	be omitted on every line. NOTE: every line's X,Y,Z or R,Z must be
+ *	wins. Missing trailing components default to zero in the original
+ *	format. All columns in an explicit layout must be present.
+ *	Every line's X,Y,Z or R,Z must be
  *	on a grid point as specified by the arguments to the grid or cylinder
  *	commands, to within the tolerance specified; if not, an error message
- *	is printed and the input line is ignored.
+ *	is printed and the map is rejected.
  *
- *	For time=dependent fields, the "time" command is used:
- *		time [period=12]
- *	period, if given, is in nanoseconds, and causes the interval [0,period)
- *	to be extended forever (before and after the values given). Because of
+ *	For time-dependent fields, the "time" command is used:
+ *		time
+ *	or, for example, time period=12. Literal brackets around
+ *	period=12 are accepted for compatibility with existing maps.
+ *	period, if given, must be positive. The tabulated times must span
+ *	0 through period, including both limits. The interval [0,period) in ns
+ *	is repeated before and after the values given. Because of
  *	the interpolation used, at least two points beyond the interval
  *	boundaries should be provided; there need not be a point at either 
  *	boundary (but usually there are).
@@ -169,14 +188,13 @@ http://www.gnu.org/copyleft/gpl.html
  *	can cause over/under-shoot near an abrupt change. Combined with period=
  *	this gives an excellent representation of sinewave/cosinewave.
  *
- *	Note that time dependence can currently only be specified via the
- *	time command in an input file (i.e. not programmable method exists).
- *
+ *	writeFile() preserves the tabulated time dependence of a map.
+ *	printfield samples the total field at t=0 and writes a static map.
  *
  *	Example block input file:
  *	* this is an example BLFieldMap input file, suitable for a solenoid
  *	# grid interval is 1 cm.
- *	# The region of validity is -390<=Z<=390 and 0<=R<=90
+ *	# The region of validity is -390<Z<390 and 0<=R<90
  *	param normB=1.0 current=1.0
  *	cylinder Z0=0.0 nR=10 nZ=40 dR=10.0 dZ=10.0
  *	extendZ flip=Br
@@ -189,7 +207,7 @@ http://www.gnu.org/copyleft/gpl.html
  *	Example pointwise input file:
  *	* this is an example BLFieldMap input file, suitable for a solenoid
  *	# grid interval is 1 cm.
- *	# The region of validity is -390<=Z<=390 and 0<=R<=90
+ *	# The region of validity is -390<Z<390 and 0<=R<90
  *	param normB=1.0 current=1.0
  *	cylinder Z0=0.0 nR=10 nZ=40 dR=10.0 dZ=10.0
  *	extendZ flip=Br
@@ -206,7 +224,8 @@ public:
 	/// destructor.
 	virtual ~BLFieldMap();
 
-	/// readFile() reads a file to initialize the map.
+	/// readFile() replaces the map, including the time profile.
+	/// A failed read or sampling operation leaves the previous map intact.
 	/// Returns true if OK, false on error.
 	bool readFile(G4String filename);
 
@@ -222,7 +241,7 @@ public:
 			G4double current=1.0, G4double gradient=1.0);
 
 	/// getFieldValueNoTimeNoScale() as above, except no time dependence
-	/// is applies, and no scaling is performed.
+	/// is applied, and no scaling is performed.
 	void getFieldValueNoTimeNoScale(const G4double local[4], 
 			G4double field[6]);
 
@@ -260,13 +279,16 @@ public:
 	/// returns false if error.
 	bool getTimeFactor(G4double t, G4double *b, G4double *e);
 private:
-	G4int maxline;
-	G4double current;
-	G4double gradient;
-	G4double normB;
-	G4double normE;
-	class FieldMapImpl *impl;
-	class TimeImpl *time;
+	BLFieldMap &operator=(BLFieldMap &&);
+	bool load(const G4String &filename);
+	void replaceSpatial(std::unique_ptr<class FieldMapImpl> sampled);
+	G4int maxline = 1024;
+	G4double current = 1.0;
+	G4double gradient = 1.0;
+	G4double normB = 1.0;
+	G4double normE = 1.0;
+	std::unique_ptr<class FieldMapImpl> impl;
+	std::unique_ptr<class TimeImpl> time;
 	friend class FieldMapPlacement;
 };
 
