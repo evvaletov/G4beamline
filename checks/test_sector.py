@@ -47,6 +47,15 @@ def profile_derivatives(distance, depth):
 
 class Sectors(Model):
     def test_hard_edge(self):
+        # The example uses global coordinates with the entrance at z=1 m.
+        # Its mesh misses the plane itself. Include exact faces separately.
+        from sector.study import nominal
+        for r in (900, 1000, 1100):
+            self.assertTrue(nominal(1000-r, 40, 1000))
+            self.assertFalse(nominal(1000-r/2, 0, 1000+r*math.sqrt(.75)))
+        edge = 1000+1000*math.sqrt(.75)
+        self.assertTrue(nominal(500, 0, edge-1e-7))
+        self.assertFalse(nominal(500, 0, edge+1e-7))
         for angle in [30, -30, 60, -60, 90, -90]:
             with self.subTest(angle=angle):
                 a, s = abs(angle), 1 if angle > 0 else -1

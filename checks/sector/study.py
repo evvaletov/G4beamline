@@ -24,7 +24,11 @@ def nominal(x, y, z):
     """Independent polar-coordinate aperture test, global coordinates in mm."""
     rho = math.hypot(1000-x, z-1000)
     phi = math.atan2(z-1000, 1000-x)
-    return abs(y) <= 40 and 900 <= rho <= 1100 and 0 <= phi <= math.pi/3
+    # The exit belongs to a following magnet. Allow for rounding when
+    # constructing a point on a circle and transforming it back to polar form.
+    eps = 8*math.ulp(1.0)
+    return (abs(y) <= 40 and 900-eps*R <= rho <= 1100+eps*R
+            and 0 <= phi < math.pi/3-eps)
 
 
 def region(x, y, z):
