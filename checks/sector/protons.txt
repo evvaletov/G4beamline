@@ -1,0 +1,4 @@
+#BLTrackFile Sector
+#x y z Px Py Pz t PDGid EventID TrackID ParentID Weight
+1900 0 500 0 0 299.792458 0 2212 1 1 0 1
+100 0 1400 0 0 299.792458 0 2212 2 1 0 1

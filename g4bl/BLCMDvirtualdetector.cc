@@ -1,3 +1,4 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 //	BLCMDvirtualdetector.cc
 /*
 This source file is part of G4beamline, http://g4beamline.muonsinc.com
@@ -160,7 +161,7 @@ class BLVirtualDetectorNTuple : public BLManager::SteppingAction {
 	bool verbose;
 	int prevEventID;
 	int prevTrackID;
-	BLCoordinateTransform *global2local;
+	BLCoordinateTransform global2local;
 	long nHitsForThisTrack;
 	friend class BLCMDvirtualdetector;
 public:
@@ -168,7 +169,8 @@ public:
 	BLVirtualDetectorNTuple(G4String type, G4String category, 
 		G4String _name, G4VPhysicalVolume *pv, int _noSingles,
 		G4String filename, G4String _require, 
-		BLCoordinateType _coordinateType, int _kill);
+		BLCoordinateType _coordinateType, int _kill,
+		const BLCoordinateTransform &frame);
 
 	bool needsReference() 
 		{ return ntuple ? ntuple->needsReference() : false; }
@@ -370,24 +372,21 @@ void BLCMDvirtualdetector::construct(G4RotationMatrix *relativeRotation,
 	G4VPhysicalVolume *pv = new G4PVPlacement(g4rot, relativePosition,
 				lv,thisname,parent,false,0,surfaceCheck);
 
-	// get globalRotation and globalPosition
-	G4RotationMatrix *globalRotation = 0;
-	if(relativeRotation && parentRotation) {
-		globalRotation = 
-		    new G4RotationMatrix(*parentRotation * *relativeRotation);
-	} else if(relativeRotation) {
-		globalRotation = relativeRotation;
-	} else if(parentRotation) {
-		globalRotation = parentRotation;
+	// The physical volume stores the inverse rotation relative to its
+	// mother. Detector coordinates require the full placement in the world.
+	G4RotationMatrix rotation;
+	G4ThreeVector globalPosition = relativePosition;
+	if(parentRotation) {
+		rotation = *parentRotation;
+		globalPosition = rotation * relativePosition;
 	}
-	G4ThreeVector globalPosition(relativePosition + parentPosition);
-	if(globalRotation)
-		globalPosition = *globalRotation * relativePosition +
-				parentPosition;
+	globalPosition += parentPosition;
+	if(relativeRotation) rotation *= *relativeRotation;
+	const BLCoordinateTransform frame(rotation,globalPosition);
 
 	BLVirtualDetectorNTuple *nt = new BLVirtualDetectorNTuple(format,
 			"VirtualDetector",thisname,pv,noSingles,filename,
-			require,coordinateType,kill);
+			require,coordinateType,kill,frame);
 
 	BLManager::getObject()->registerBeamStep(pv,nt);
 	if(referenceParticle != 0 || nt->needsReference())
@@ -408,8 +407,7 @@ void BLCMDvirtualdetector::construct(G4RotationMatrix *relativeRotation,
 BLVirtualDetectorNTuple::BLVirtualDetectorNTuple(G4String type,
 	G4String category, G4String _name, G4VPhysicalVolume *pv, int _noSingles,
 	G4String filename, G4String _require,BLCoordinateType _coordinateType,
-	int _kill)
-
+	int _kill, const BLCoordinateTransform &frame) : global2local(frame)
 {
 	name = _name;
 	thisVol = pv;
@@ -422,10 +420,7 @@ BLVirtualDetectorNTuple::BLVirtualDetectorNTuple(G4String type,
 	verbose = BLManager::getObject()->getSteppingVerbose() > 0;
 	prevEventID = prevTrackID = -999;
 	nHitsForThisTrack = 0;
-	global2local = 0;
-	if(coordinateType == BLCOORD_LOCAL)
-		global2local = new BLCoordinateTransform(pv->GetRotation(),
-							pv->GetTranslation());
+
 }
 
 void BLVirtualDetectorNTuple::UserSteppingAction(const G4Step *step)
@@ -454,7 +449,8 @@ void BLVirtualDetectorNTuple::UserSteppingAction(const G4Step *step)
 	BLCoordinates *coord = dynamic_cast<BLCoordinates*>(
 						track->GetUserInformation());
 	if(coord) {
-		coord->setLocalTransform(global2local);
+		coord->setLocalTransform(coordinateType == BLCOORD_LOCAL ?
+						&global2local : nullptr);
 	}
 
 	// add empty line between tracks, if >= 4 hits for this track

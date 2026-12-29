@@ -1,3 +1,4 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 //	BLCMDidealsectorbend.cc
 /*
 This source file is part of G4beamline, http://g4beamline.muonsinc.com
@@ -23,22 +24,19 @@ http://www.gnu.org/copyleft/gpl.html
 #include "G4LogicalVolume.hh"
 #include "G4VPhysicalVolume.hh"
 #include "G4PVPlacement.hh"
-#include "G4SubtractionSolid.hh"
 #include "G4Color.hh"
 #include "G4UserLimits.hh"
 #include "G4Material.hh"
 
 #include "BLElement.hh"
 #include "BLElementField.hh"
+#include "BLSectorGeometry.hh"
+#include "BLSectorSolids.hh"
 #include "BLGlobalField.hh"
 #include "BLParam.hh"
 #include "BLManager.hh"
 #include "BLTune.hh"
 #include "BLKillTrack.hh"
-
-#ifndef M_PI
-#define M_PI 3.14159265358979323846264338327950288
-#endif
 
 /**	BLCMDidealsectorbend implements an ideal bending magnet with a sector
  *	field. Ideal means a block field with no fringes.
@@ -104,23 +102,27 @@ public:
 			G4RotationMatrix *parentRotation,
 			G4ThreeVector parentPosition);
 
-	/// getLength() returns the length along the Z axis
-	G4double getLength() { return ironOuterRadius*sin(fabs(angle))*2.0; }
-
-	/// getWidth() returns the width of the iron region
-	/// (this is an overestimate on the inside)
-	G4double getWidth() { return std::max<double>(fieldCenterRadius,
-				ironOuterRadius-fieldCenterRadius)*2.0; }
-
-	/// getHeight() returns the height of the iron region
-	G4double getHeight() { return ironHeight; }
+	/// Conservative dimensions about the centre of the entrance face.
+	G4double getLength() {
+		const double outer = ironHeight > 0 ? std::max(fieldOuterRadius,ironOuterRadius)
+		                                    : fieldOuterRadius;
+		return 2*outer*sin(fabs(angle));
+	}
+	G4double getWidth() {
+		const double field = BLSectorSolids::width(angle,fieldCenterRadius,
+		                                          fieldInnerRadius,fieldOuterRadius);
+		if(ironHeight <= 0) return field;
+		return std::max(field,BLSectorSolids::width(angle,fieldCenterRadius,
+		                                           ironInnerRadius,ironOuterRadius));
+	}
+	G4double getHeight() { return std::max(fieldHeight,ironHeight); }
 
 	/// getSurveyPoint() returns points in LOCAL coordinates.
 	G4ThreeVector getSurveyPoint(int index) {
 		if(index == 0) return G4ThreeVector(0.0,0.0,0.0);
 		if(index == 1) {
-			double z = fieldCenterRadius * sin(angle);
-			double x = fieldCenterRadius * (1.0 - cos(angle));
+			double z = fieldCenterRadius * sin(fabs(angle));
+			double x = copysign(fieldCenterRadius * (1.0 - cos(angle)),angle);
 			return G4ThreeVector(x,0.0,z);
 		}
 		throw "UNIMPLEMENTED";
@@ -129,13 +131,18 @@ public:
 	/// isOK() returns true.
 	G4bool isOK() { return true; }
 
-	/// isOutside() from BLElement.
-	bool isOutside(G4ThreeVector &local, G4double tolerance)
-		{ return true; }
+	BLSectorSolids solids() const {
+		return BLSectorSolids(angle,fieldCenterRadius,fieldTubs,
+		                     ironTubs,ironSolid,openAperture != 0);
+	}
 
-	/// generatePoints() from BLElement.
-	void generatePoints(int npoints, std::vector<G4ThreeVector> &v)
-		{ v.clear(); printf("BLCMDidealsectorbend does not participate in the geometry test\n"); }
+	bool isOutside(G4ThreeVector &local, G4double tolerance) override {
+		return solids().outside(local,tolerance);
+	}
+
+	void generatePoints(int npoints, std::vector<G4ThreeVector> &v) override {
+		solids().sample(*this,npoints,v);
+	}
 };
 
 BLCMDidealsectorbend defaultIdealSectorBend;	// default object
@@ -148,10 +155,7 @@ class IdealSectorBendField : public BLElementField {
 	BLCoordinateTransform global2local;
 	G4double *By;
 	G4RotationMatrix rotation;
-	G4double r2min;
-	G4double r2max;
-	G4double halfheight;
-	G4double tanangle;
+	BLSectorGeometry sector;
 public:
 	/// constructor. 
 	IdealSectorBendField(BLCoordinateTransform& _global2local,
@@ -175,7 +179,7 @@ BLCMDidealsectorbend::BLCMDidealsectorbend() : BLElement()
 		"angle>0 bends to the left around Y; angle<0 bends right.\n"
 		"The only useful rotations are around the centerline Z.\n"
 		"This element should normally be followed immediately by a "
-		"cornerarc. Note that -90<=angle<=90 degrees.\n\n"
+		"cornerarc. Use 0 < |angle| <= 90 degrees.\n\n"
 		"No fringe fields are implemented.\n\n"
 		"if ironHeight<=0, no iron is generated.\n\n"
 		"Note that there is no field inside the 'iron'; this can "
@@ -250,12 +254,24 @@ int BLCMDidealsectorbend::command(BLArgumentVector& argv, BLArgumentMap& namedAr
 
 	if(t->maxStep < 0.0) t->maxStep = Param.getDouble("maxStep");
 
-	if(fabs(t->angle) > 90.0)
-	    printError("idealsectorbend: must have -90<=angle<=90 degrees.");
+	if(!(fabs(t->angle)>0.0 && fabs(t->angle)<=90.0*deg))
+		printError("idealsectorbend: must have 0 < |angle| <= 90 degrees.");
+	if(!(t->fieldCenterRadius>0 && t->fieldInnerRadius>=0 &&
+	     t->fieldOuterRadius>t->fieldInnerRadius && t->fieldHeight>0))
+		printError("idealsectorbend: invalid radius or height.");
 
-	// check material exists
+	// Omit an empty subtraction solid if the iron lies wholly inside
+	// the aperture. In particular, all three dimensions can coincide.
+	if(t->ironHeight <= t->fieldHeight &&
+	   t->ironInnerRadius >= t->fieldInnerRadius &&
+	   t->ironOuterRadius <= t->fieldOuterRadius)
+		t->ironHeight = 0;
 	getMaterial(t->fieldMaterial);
-	getMaterial(t->ironMaterial);
+	if(t->ironHeight > 0) {
+		if(!(t->ironInnerRadius >= 0 && t->ironOuterRadius > t->ironInnerRadius))
+			printError("idealsectorbend: invalid iron radii.");
+		getMaterial(t->ironMaterial);
+	}
 
 	t->print(argv[0]);
 
@@ -271,7 +287,7 @@ void BLCMDidealsectorbend::defineNamedArgs()
 	argDouble(fieldHeight,"fieldHeight","Height of field (mm).");
 	argDouble(ironInnerRadius,"ironInnerRadius","Inner radius of iron (mm).");
 	argDouble(ironOuterRadius,"ironOuterRadius","Outer radius of iron (mm).");
-	argDouble(ironHeight,"ironHeight","Height of iron (mm).");
+	argDouble(ironHeight,"ironHeight","Height of iron (mm), nonpositive omits iron.");
 	argTunable(By,"By","Magnetic field (Tesla).",tesla);
 	argString(fieldMaterial,"fieldMaterial","Material of field.");
 	argString(fieldColor,"fieldColor","Color of field.");
@@ -306,10 +322,9 @@ void BLCMDidealsectorbend::construct(G4RotationMatrix *relativeRotation,
 	}
 
 	if(!fieldTubs) {
-		G4double extra = 0.1*mm/fieldCenterRadius;
 		fieldTubs = new G4Tubs(thisname+"IdealSectorBendField",
 				fieldInnerRadius,fieldOuterRadius,
-				fieldHeight/2.0,phi-extra,dphi+extra*2.0);
+				fieldHeight/2.0,phi,dphi);
 	}
 	G4Material *mat = getMaterial(fieldMaterial);
 	G4LogicalVolume *lvfield = new G4LogicalVolume(fieldTubs,mat,
@@ -326,8 +341,8 @@ void BLCMDidealsectorbend::construct(G4RotationMatrix *relativeRotation,
 					ironInnerRadius,ironOuterRadius,
 					ironHeight/2.0,phi,dphi);
 	    if(!ironSolid)
-		ironSolid = new G4SubtractionSolid(thisname+"IdealSectorBendSolid",
-					ironTubs, fieldTubs);
+		ironSolid = BLSectorSolids::makeShell(thisname+"IdealSectorBendSolid",
+					ironTubs,fieldTubs,fieldCenterRadius);
 	    mat = getMaterial(ironMaterial);
 	    lviron = new G4LogicalVolume(ironSolid,mat, thisname+"LogVol");
 	    lviron->SetVisAttributes(getVisAttrib(ironColor));
@@ -367,8 +382,7 @@ void BLCMDidealsectorbend::construct(G4RotationMatrix *relativeRotation,
 	}
 	G4ThreeVector globalPosition(pos + parentPosition);
 	if(parentRotation)
-		globalPosition = *parentRotation * relativePosition +
-				parentPosition;
+		globalPosition = *parentRotation * pos + parentPosition;
 
 	BLCoordinateTransform global2local(globalRotation,globalPosition);
 
@@ -382,53 +396,13 @@ void BLCMDidealsectorbend::construct(G4RotationMatrix *relativeRotation,
 
 IdealSectorBendField::IdealSectorBendField(BLCoordinateTransform& _global2local,
 			BLCMDidealsectorbend *bend)
-		       : BLElementField(), global2local(), rotation()
+		       : BLElementField(), global2local(), rotation(),
+                         sector(bend->angle,bend->fieldInnerRadius,bend->fieldOuterRadius,bend->fieldHeight)
 {
 	global2local = _global2local;
 	By = &bend->By;
 	rotation = global2local.getRotation().inverse();
-	r2min = bend->fieldInnerRadius;
-	r2max = bend->fieldOuterRadius;
-	r2min *= r2min;
-	r2max *= r2max;
-	halfheight = bend->fieldHeight/2.0;
-	tanangle = tan(bend->angle);
-
-	// set global bounding box
-	G4double local[4], global[4];
-	local[3] = 0.0;
-	double r1 = bend->fieldInnerRadius;
-	double r2 = bend->fieldOuterRadius;
-	double phi0 = 0.0;	 // values for angle < 0 (to the right)
-	double phi1 = -bend->angle;
-	if(bend->angle >= 0.0)  {
-		phi0 = M_PI-bend->angle; // values for angle >= 0 (to the left)
-		phi1 = M_PI;
-	}
-	phi0 -= 0.05; // expand bounding box slightly (hard edges)
-	phi1 += 0.05;
-	r1 *= 0.95;
-	r2 *= 1.05;
-	double dphi = (phi1-phi0)/100.0;
-	BLAssert(dphi > 0.0);
-	for(double phi=phi0; phi<=phi1; phi+=dphi) {
-		local[0] = r1*cos(phi);
-		local[1] = halfheight;
-		local[2] = r1*sin(phi);
-		global2local.getGlobal(local,global);
-		setGlobalPoint(global);
-		local[1] = -halfheight;
-		global2local.getGlobal(local,global);
-		setGlobalPoint(global);
-		local[0] = r2*cos(phi);
-		local[1] = halfheight;
-		local[2] = r2*sin(phi);
-		global2local.getGlobal(local,global);
-		setGlobalPoint(global);
-		local[1] = -halfheight;
-		global2local.getGlobal(local,global);
-		setGlobalPoint(global);
-	}
+	sector.setBounds(*this,global2local);
 }
 
 void IdealSectorBendField::addFieldValue(const G4double point[4], G4double field[6]) const
@@ -437,18 +411,8 @@ void IdealSectorBendField::addFieldValue(const G4double point[4], G4double field
 	G4ThreeVector local;
 
 	global2local.getLocal(local,global);
-	G4double r2 = local[0]*local[0] + local[2]*local[2];
-	if(fabs(local[1]) > halfheight || r2 < r2min || r2 > r2max)
-		return;
-	if(tanangle > 0.0) {
-		if(local[0] > 0.0 || local[2] < 0.0 || 
-		   local[2] > -local[0]*tanangle)
-			return;
-	} else {
-		if(local[0] < 0.0 || local[2] < 0.0 || 
-		   local[2] > -local[0]*tanangle)
-			return;
-	}
+	double radius, alpha, offset;
+	if(!sector.locate(local,0.0,radius,alpha,offset)) return;
 
 	G4ThreeVector B(0.0,*By,0.0);
 	if(global2local.isRotated())

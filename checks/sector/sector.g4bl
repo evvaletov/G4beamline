@@ -1,0 +1,16 @@
+# A dipole and two short proton orbits, in mm, T and MeV/c.
+# The centre of curvature is (1000,0,1000). Both particles start along +z.
+param histoFile="" worldMaterial=Vacuum
+param -unset step=1 angle=60
+param maxStep=$step
+physics FTFP_BERT doStochastics=0
+beam ascii file=protons.txt
+genericsectorbend M angle=$angle fieldCenterRadius=1000 fieldInnerRadius=900 \
+    fieldOuterRadius=1100 fieldHeight=80 ironInnerRadius=850 \
+    ironOuterRadius=1150 ironHeight=140 DipoleField=1 fringe=0
+place M z=1000
+# Keep both paths and the entire reflected sector inside the world.
+box marker height=1 width=1 length=1 material=Vacuum
+place marker x=2400 y=300 z=2400
+probefield inputFile=points.txt outputFile=fields.txt
+printf "%.0f %.12g %.12g %.12g %.12g %.12g" EventID x z Px Pz By z=600,1500 file=orbits.txt coordinates=global
