@@ -90,7 +90,7 @@ def check(path):
         else:
             xr, pr = 0., 0.
         print(f'{angle:3} {fringe} {xr:12.7f} {pr:12.7f} {x-xr:+.9f} {px-pr:+.9f}')
-        if not (abs(x-xr) <= .02 and abs(px-pr) <= .01):
+        if not (abs(x-xr) <= .001 and abs(px-pr) <= .001):
             raise ValueError('Check the survey step (0.1 mm) and detector coordinates')
 
 

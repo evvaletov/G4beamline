@@ -40,7 +40,7 @@ def offset(points, positions):
     return np.interp(positions, along[indices], outward[indices])
 
 
-def profiles(folder, output, reference):
+def profiles(folder, output, reference, crossing):
     fields = np.loadtxt(folder/'fields.txt')
     stations = np.arange(-199.5, LENGTH+200, 1.)
     if (fields.shape != (len(stations), 10) or not np.isfinite(fields).all()
@@ -54,6 +54,11 @@ def profiles(folder, output, reference):
     calculated = offset(reference, positions)
     if not np.isfinite(measured).all() or np.max(abs(measured-calculated)) > .03:
         raise ValueError('Trace and independent trajectory disagree')
+    # Check the interpolated global trace, then plot the higher-resolution
+    # detector reading and the event of the independent integration.
+    if abs(measured[-1]-crossing) > .01:
+        raise ValueError('Trace disagrees with the measured crossing')
+    measured[-1] = crossing
     np.savetxt(output/'displacement.csv', np.c_[positions, measured, calculated],
                fmt='%.10g', delimiter=',', header='s_mm,track_mm,reference_mm', comments='')
 
@@ -93,10 +98,10 @@ def run(output, version):
             print(f'{angle:3} {row[0]:12.6f} {row[3]:12.6f} {dx:+.7f} {dp:+.7f}', flush=True)
             if abs(xr-x4) > 2e-6 or abs(pr-p4) > 2e-6:
                 raise ValueError('Check reference integration')
-            if not (abs(dx) <= .02 and abs(dp) <= .01):
+            if not (abs(dx) <= .001 and abs(dp) <= .001):
                 raise ValueError('Check the selected implementation and field settings')
             if angle == ANGLE:
-                profiles(folder, output, reference)
+                profiles(folder, output, reference, row[0])
 
 
 if __name__ == '__main__':

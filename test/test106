@@ -2,7 +2,10 @@
 =require gsl
 
 =file test106.in 
-param histoFile="" steppingFormat="STEP CLX B VOL PROCESS" maxStep=10
+# Modified 28 December 2026 for hard-edge integration accuracy.
+# Reference survey from the original ideal bend with maxStep=0.25 mm.
+param maxStep=1 minStep=1e-5 deltaOneStep=1e-6 deltaIntersection=1e-6 epsMin=1e-9 epsMax=1e-7
+param histoFile="" steppingFormat="STEP CLX B VOL PROCESS"
 physics QGSP doStochastics=0
 beam ascii filename=test106.beam nEvents=9
 reference referenceMomentum=200 particle=mu+ beamZ=0.0
@@ -159,20 +162,20 @@ box End    -0.000 0.000 6850.000    -0.000 -0.000 6950.000
 #command name Xfront Yfront Zfront Xrear Yrear Zrear
 #- - mm mm mm mm mm mm
 tessellatedsolid TS    0.000 0.000 500.000    0.000 0.000 600.000
-idealsectorbend B1    0.000 0.000 1000.000    2.836 2.836 1393.759
-detector Det    23.861 23.861 2950.776    25.211 25.211 3050.758
-extrusion Ext    26.530 26.530 3150.740    27.878 27.878 3250.722
-genericbend B2    29.226 29.226 3350.704    30.574 30.574 3450.686
-genericquad Q    31.923 31.923 3550.668    33.271 33.271 3650.650
-lilens Li    34.619 34.619 3750.631    35.968 35.968 3850.613
-multipole M    37.316 37.316 3950.595    38.664 38.664 4050.577
-particlefilter PF    40.012 40.012 4150.559    41.361 41.361 4250.540
-pillbox P    42.574 42.574 4340.524    44.192 44.192 4460.502
-polycone P    47.428 47.428 4700.459    52.821 52.821 5100.386
-sphere S    59.563 59.563 5600.295    62.259 62.259 5800.259
-torus TOR    64.956 64.956 6000.222    70.349 70.349 6400.150
-tubs TUBS    71.023 71.023 6450.141    72.371 72.371 6550.122
-virtualdetector AF    73.720 73.720 6650.104    75.068 75.068 6750.086
-box End    76.416 76.416 6850.068    77.765 77.765 6950.050
+idealsectorbend B1    0.000 0.000 1000.000    2.669 2.669 1393.662
+detector Det    22.660 22.660 2950.706    23.944 23.944 3050.689
+extrusion Ext    25.227 25.227 3150.673    26.511 26.511 3250.656
+genericbend B2    27.795 27.795 3350.640    29.079 29.079 3450.623
+genericquad Q    30.362 30.362 3550.607    31.646 31.646 3650.590
+lilens Li    32.930 32.930 3750.574    34.213 34.213 3850.558
+multipole M    35.497 35.497 3950.541    36.781 36.781 4050.525
+particlefilter PF    38.065 38.065 4150.508    39.348 39.348 4250.492
+pillbox P    40.504 40.504 4340.477    42.044 42.044 4460.457
+polycone P    45.125 45.125 4700.417    50.260 50.260 5100.352
+sphere S    56.679 56.679 5600.269    59.246 59.246 5800.236
+torus TOR    61.814 61.814 6000.203    66.948 66.948 6400.137
+tubs TUBS    67.590 67.590 6450.129    68.874 68.874 6550.113
+virtualdetector AF    70.158 70.158 6650.096    71.441 71.441 6750.080
+box End    72.725 72.725 6850.063    74.009 74.009 6950.047
 =run g4bl test106.in 
 =compare test106.txt test106.good -1 -1 .2 .2 .2 .2 .2 .2 

@@ -2,7 +2,10 @@
 
 =file test105.in 
 # By not tuned, ref != centerline after B
-param histoFile="" maxStep=10
+# Modified 28 December 2026 for hard-edge integration accuracy.
+# Analytic circle and drift. See checks/sector/orbits.py.
+param maxStep=1 minStep=1e-5 deltaOneStep=1e-6 deltaIntersection=1e-6 epsMin=1e-9 epsMax=1e-7
+param histoFile=""
 physics QGSP_BERT doStochastics=0
 beam ascii file=test105.beam
 reference P=200
@@ -33,9 +36,9 @@ zntuple z=1500 format=ascii file=test105.txt coordinates=g
 #BLTrackFile NTuple/Z1500
 #x y z Px Py Pz t PDGid EventID TrackID ParentID Weight
 #mm mm mm MeV/c MeV/c MeV/c ns - - - - -
--0.000329588 0 1510.48 0.000151913 0 200 5.6983 -13 1 1 0 1
--74.6338 0 1500 -14.3606 0 199.484 5.6983 -13 1 1 0 1
-674.708 0 1294.47 130.902 0 151.211 5.6983 -13 1 1 0 1
--74.641 0 1500.1 -14.3606 0 199.484 5.69868 -13 1 1 0 1
+0 0 1510.25399 0 0 200 5.6974462 -13 1 1 0 1
+-73.7916029 0 1500 -14.2301882 0 199.493112 5.6974462 -13 1 1 0 1
+675.303802 0 1293.87445 131.00067 0 151.125195 5.6974462 -13 1 1 0 1
+-73.7987361 0 1500.1 -14.2301882 0 199.493112 5.69782441 -13 1 1 0 1
 =run g4bl test105.in 
 =compare test105.txt test105.good 0.02 0.02 0.02 0.005 0.005 0.005 0.005 0.5 0.5 0.5 0.5 0.1

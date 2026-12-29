@@ -1,3 +1,4 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 //	BLCoordinateTransform.hh
 /*
 This source file is part of G4beamline, http://g4beamline.muonsinc.com
@@ -52,16 +53,9 @@ class BLCoordinateTransform {
 	G4ThreeVector position;		/// parent position of local (0,0,0)
 	G4bool rotated;		/// for efficiency in un-rotated xforms
 	void checkRotation() {
-		// two test vectors is enough
-		G4ThreeVector x(1.0,0.0,0.0), y(0.0,1.0,0.0);
-		x = rot_p2l * x;
-		y = rot_p2l * y;
-		if(fabs(y[0]) > 1e-8 || fabs(y[1]-1.0) > 1e-8 || 
-		   fabs(y[2]) > 1e-8 || fabs(x[0]-1.0) > 1e-8 ||
-		   fabs(x[1]) > 1e-8 || fabs(x[2]) > 1e-8)
-			rotated = true;
-		else
-			rotated = false;
+		// A small rotation can move a pole face by many surface tolerances.
+		// Use the same rotation for field evaluation as for the placed solid.
+		rotated = !rot_p2l.isIdentity();
 	}
 public:
 	/// Default constructor. Identity transformation.

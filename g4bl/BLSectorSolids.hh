@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "G4Tubs.hh"
+#include "G4GeometryTolerance.hh"
 #include "G4SubtractionSolid.hh"
 #include "BLElement.hh"
 
@@ -21,23 +22,24 @@ class BLSectorSolids {
 	const bool open;
 
 public:
-	// Avoid coincident surfaces in the Boolean operation. Overcut only
-	// the tool used for the subtraction, never the placed aperture. Two
-	// adjoining elements can then meet on a common pole face.
-	static G4VSolid *makeShell(const G4String &name, G4Tubs *body,
-	                          const G4Tubs *bore, double radius) {
+	// Use a complete annulus for the cut. It has no pole faces that can
+	// coincide with the iron, even for a weak bend of very large radius.
+	// Allow for rounding of equivalent radii and half-heights. Overcut
+	// only the tool, never the aperture placed next to other elements.
+	static G4VSolid *makeShell(const G4String &name, G4Tubs *body, const G4Tubs *bore) {
+		const auto *tol = G4GeometryTolerance::GetInstance();
+		const double dr = tol->GetRadialTolerance();
+		const double dy = tol->GetSurfaceTolerance();
 		double inner = bore->GetInnerRadius(), outer = bore->GetOuterRadius();
-		if(outer <= body->GetInnerRadius() || inner >= body->GetOuterRadius())
+		if(outer <= body->GetInnerRadius()+dr || inner >= body->GetOuterRadius()-dr)
 			return body;
 		const double pad = 0.1*mm;
-		const double extra = std::min(pad/radius,0.1);
-		if(inner == body->GetInnerRadius()) inner = std::max(0.0,inner-pad);
-		if(outer == body->GetOuterRadius()) outer += pad;
+		if(inner <= body->GetInnerRadius()+dr)
+			inner = std::max(0.0,body->GetInnerRadius()-pad);
+		if(outer >= body->GetOuterRadius()-dr) outer = body->GetOuterRadius()+pad;
 		double height = bore->GetZHalfLength();
-		if(height == body->GetZHalfLength()) height += pad;
-		auto *tool = new G4Tubs(name+"Cut",inner,outer,height,
-		                         bore->GetStartPhiAngle()-extra,
-		                         bore->GetDeltaPhiAngle()+2*extra);
+		if(height >= body->GetZHalfLength()-dy) height = body->GetZHalfLength()+pad;
+		auto *tool = new G4Tubs(name+"Cut",inner,outer,height,0,twopi);
 		return new G4SubtractionSolid(name,body,tool);
 	}
 

@@ -18,10 +18,14 @@ class BLSectorGeometry {
 public:
 	const double sign, angle;
 
-	BLSectorGeometry(double theta, double r1, double r2, double height) :
+	BLSectorGeometry(const G4ThreeVector &centre, double theta, double r1,
+	                 double r2, double height) :
 		inner(r1), outer(r2), halfHeight(height/2),
 		sine(std::sin(std::abs(theta))), cosine(std::cos(theta)),
-		margin(32*std::numeric_limits<double>::epsilon()*r2),
+		// Subtracting the global centre costs precision even for a
+		// one-metre element a kilometre from the origin.
+		margin(32*std::numeric_limits<double>::epsilon()*
+		       std::max({r2,height,std::abs(centre.x()),std::abs(centre.y()),std::abs(centre.z())})),
 		sign(theta>0 ? 1.0 : -1.0), angle(std::abs(theta)) { }
 
 	/// Enclose the arc and both straight fringe regions. Transform all
@@ -51,6 +55,9 @@ public:
 		const double u = -sign*point[0], z = point[2];
 		const double beyond = z*cosine-u*sine;
 		if(z < -fringe-margin || beyond > fringe+margin) return false;
+		// A hard-edge exit belongs to the following element. Using two
+		// closed sectors would count the field twice at a common face.
+		if(fringe == 0 && beyond >= -margin) return false;
 
 		if(z < -margin) {
 			radius = u;
@@ -62,7 +69,7 @@ public:
 			offset = beyond;
 		} else {
 			radius = std::hypot(u,z);
-			alpha = std::clamp(std::atan2(z,u),0.0,angle);
+			alpha = beyond >= -margin ? angle : std::clamp(std::atan2(z,u),0.0,angle);
 			offset = 0.0;
 		}
 		return radius >= inner-margin && radius <= outer+margin;

@@ -15,6 +15,7 @@ from study import P, XS, ZS, YS
 
 ANGLES = (30, -30, 60, -60, 90, -90)
 BEND = """param histoFile="" maxStep={step} worldMaterial=Vacuum
+param minStep=1e-5 deltaOneStep=1e-6 deltaIntersection=1e-6 epsMin=1e-9 epsMax=1e-7
 physics FTFP_BERT doStochastics=0
 beam ascii filename=track.txt
 genericsectorbend M angle={angle} fieldCenterRadius=1000 fieldInnerRadius=900 \\
@@ -44,7 +45,7 @@ def target(points, angle, fringe):
     rho = np.hypot(v, u)
     body = (0 <= phi) & (phi <= a) & (900 <= rho) & (rho <= 1100)
     if not fringe:
-        return -sign*(body & (y == 0)).astype(float)
+        return -sign*(body & (phi < a) & (abs(y) <= 40)).astype(float)
     # The specified Enge argument measures arc length to the nearer end
     # inside the magnet, and distance from the pole face on either tangent.
     s = np.full(len(x), np.inf)
@@ -55,11 +56,11 @@ def target(points, angle, fringe):
     along = v*np.cos(a)-u*np.sin(a)
     back = (along > 0) & (900 <= radial) & (radial <= 1100)
     s[back] = along[back]
-    s[y != 0] = np.inf  # only the exterior plane at y = 41
+    s[abs(y) > 40] = np.inf  # only the exterior plane at y = 41
     t = np.clip(s/80, -4, 4)
     poly = np.polynomial.polynomial.polyval(t,
              [.478959, 1.911289, -1.185953, 1.630554, -1.082657, .318111])
-    return -sign*np.where(s > 320, 0., np.where(s < -320, 1., 1/(1+np.exp(poly))))
+    return -sign*np.where(s > 192+1e-10, 0., np.where(s < -320, 1., 1/(1+np.exp(poly))))
 
 
 def detector(angle):
@@ -96,9 +97,9 @@ def measure(output, angle, fringe, step):
     expected = np.zeros_like(rows[:, 4:])
     expected[:, 1] = target(points, angle, fringe)
     mismatch = np.max(abs(rows[:, 4:] - expected), axis=1)
-    # The legacy Enge cutoff is 1e-4 of the central field. Both sides of
-    # a hard edge are tested at the 1e-6 T resolution of probefield.
-    bad = mismatch > (1.01e-4 if fringe else .51e-6)
+    # Cut at the same physical extent (2.4 gap heights) in the independent
+    # model. Check all six components at the resolution of probefield.
+    bad = mismatch > .51e-6
     inside = points[:, 1] == 0
     nonzero = rows[:, 5] != 0
     # Project the independently recorded global hit. A global coordinate

@@ -3,7 +3,9 @@
 from decimal import Decimal, localcontext
 import math
 
-from common import Model, launch, point_file, run_sector, values
+from common import HERE, Model, launch, point_file, run_sector, values
+from sector.harmonics import vacuum_field
+from sector.orbits import single_bend, six_bends
 
 BEND = """{kind}sectorbend M angle={angle} fieldCenterRadius=1000 fieldInnerRadius=900 fieldOuterRadius=1100 fieldHeight=80 ironInnerRadius=850 ironOuterRadius=1150 ironHeight=140 {strength}
 """
@@ -48,12 +50,12 @@ class Sectors(Model):
         for angle in [30, -30, 60, -60, 90, -90]:
             with self.subTest(angle=angle):
                 a, s = abs(angle), 1 if angle > 0 else -1
-                good = [arc(s, q) for q in (0, .2*a, .5*a, .9*a, a)]
+                good = [arc(s, q) for q in (0, .2*a, .5*a, .9*a, a-.001)]
                 good += [arc(s, .3*a, r=r) for r in (900, 1100)]
                 bad = [(s*2000-x, y, -z) for x, y, z in good]
                 bad += [arc(s, .4*a, r=r) for r in (899.9, 1100.1)]
                 bad += [arc(s, .4*a, y=y) for y in (40.01, -40.01)]
-                bad += [arc(s, a, ds=.01), arc(s, 0, ds=-.01)]
+                bad += [arc(s, a), arc(s, a, ds=.01), arc(s, 0, ds=-.01)]
                 model = bend(angle) + 'place M z=0\nsurvey file=survey.txt\n' + WORLD
                 rows = self.probe(model, good+bad, str(angle))
                 for i, row in enumerate(rows):
@@ -71,6 +73,30 @@ class Sectors(Model):
             good, ghost = self.probe(model, [(20, x, z+100), (20, -2000-x, 100-z)], kind)
             self.check_row(good, [-1, 0, 0, 0, 0, 0])
             self.check_row(ghost, [0]*6)
+
+    def test_iron_interface(self):
+        # Shoot a neutral test particle normally through the common
+        # cylindrical (or horizontal) boundary. Its first step should
+        # end at the iron, and the next at the outside of the yoke.
+        for sign in (1, -1):
+            for vertical in (False, True):
+                folder = self.folder(f'wall-{sign}-{vertical}')
+                x, _, z = arc(sign, 15, r=500 if vertical else 599)
+                rotation = 'X-90' if vertical else f'Y{-sign*75}'
+                (folder/'wall.in').write_text(f'''param histoFile="" worldMaterial=Vacuum maxStep=500
+physics FTFP_BERT doStochastics=0
+beam gaussian particle=geantino nEvents=1 meanMomentum=200 beamX={x} beamY={39 if vertical else 0} beamZ={z} rotation={rotation}
+idealsectorbend M angle={30*sign} fieldCenterRadius=1000 fieldInnerRadius=400 fieldOuterRadius=600 fieldHeight=80 ironInnerRadius={300 if vertical else 600} ironOuterRadius=900 ironHeight=200 By=1.5
+place M z=0
+trace nTrace=1 oneNTuple=1 format=asciiExtended filename=track.txt coordinates=global primaryOnly=1
+''')
+                log = launch(folder, 'wall.in')
+                self.assertNotIn('GeomSolids1001', log)
+                self.assertNotIn('GeomVol1002', log)
+                self.assertIn('0 Stuck Tracks', log)
+                path = [row[19] for row in values(folder/'track.txt')]
+                self.check_row(path[:3], [0, 1, 61 if vertical else 301])
+                self.assertTrue(all(b > a for a, b in zip(path, path[1:])))
 
     def test_rotated_iron(self):
         # With the bend rotated about y the field is parallel to both
@@ -154,6 +180,64 @@ probefield inputFile=points.txt outputFile=fields.txt
                 with self.subTest(angle=angle, point=point):
                     self.check_row(row, want, atol=5.1e-7, rtol=0)
 
+    def test_combined_function(self):
+        # Construct the scalar potential for independently specified
+        # normal and skew median-plane data in each smooth region.
+        normal = (.83, -2.4, 16, -141)
+        skew = (0, .71, -10.1, 76.5)
+        strength = ('DipoleField=.83 QuadrupoleField=-2.4 SextupoleField=16 '
+                    'OctupoleField=-141 SkewQuadrupoleField=.71 '
+                    'SkewSextupoleField=-10.1 SkewOctupoleField=76.5')
+        for angle in (47, -47, 90, -90):
+            sign = 1 if angle > 0 else -1
+            for fringe in (0, 1):
+                suffix = ' fringe=1 fringeFactor=1.25' if fringe else ' SolenoidalField=.47'
+                model = bend(angle, strength+suffix)+'place M z=0\n'+WORLD
+                points, expected = [], []
+                for end in (-1, 1):
+                    for d in ((-90, -3, 3, 90) if fringe else (-90,)):
+                        a = 0 if end < 0 else math.radians(abs(angle))
+                        a += end*min(d, 0)/1000
+                        for x in (-45, 0, 45):
+                            for y in (-36, -15, 0, 21, 36):
+                                bx, by, bs = vacuum_field(
+                                    x, y, -.001 if d < 0 else 0, normal, skew,
+                                    d, 100*fringe, end, 0 if fringe else .47)
+                                c, s = math.cos(a), math.sin(a)
+                                points.append(arc(sign, math.degrees(a), 1000-x, y,
+                                                  end*max(d, 0)))
+                                expected.append([sign*(bx*c+bs*s), by, bs*c-bx*s, 0, 0, 0])
+                rows = self.probe(model, points, f'{angle}-{fringe}')
+                for point, row, want in zip(points, rows, expected):
+                    with self.subTest(angle=angle, fringe=fringe, point=point):
+                        self.check_row(row, want, atol=5.1e-7, rtol=0)
+
+    def test_ideal_analytic_orbits(self):
+        # Reuse the two release inputs, ignoring every stored output.
+        for number in ('047', '105'):
+            stem = 'test'+number
+            directory = self.folder(stem)
+            text = (HERE.parent/'test'/stem).read_text()
+            for ext in ['.in', '.beam']:
+                section = text.split('=file '+stem+ext, 1)[1].split('\n', 1)[1]
+                (directory/(stem+ext)).write_text(section.split('\n=', 1)[0]+'\n')
+            log = launch(directory, stem+'.in')
+            self.assertNotIn('GeomVol1002', log)
+            self.assertIn('Total geometry errors = 0 ', log)
+            rows = values(directory/(stem+'.txt'))
+            if number == '047':
+                beam = values(directory/(stem+'.beam'))
+                expected = [six_bends(row[3], row[4]) for row in beam]
+                self.assertEqual(len(rows), 9)
+                self.assertIn("tune 'Bfield' complete", log)
+            else:
+                expected = list(single_bend())
+            self.assertEqual(len(rows), len(expected))
+            for row, want in zip(rows, expected):
+                self.check_row(row[:3], want[:3], atol=.006, rtol=0)
+                self.check_row(row[3:6], want[3:6], atol=.0006, rtol=0)
+                self.check_row(row[6:7], want[6:7], atol=.00006, rtol=0)
+
     def test_tangent(self):
         for s in [1, -1]:
             angles = [10, 30, 50]
@@ -189,6 +273,54 @@ probefield inputFile=points.txt outputFile=fields.txt
                                   points, f'{sign}-{kind[:3]}')
                 for row, target in zip(rows, expected):
                     self.check_row(row, target, atol=6e-7, rtol=0)
+
+    def test_pole_face_rotation(self):
+        # The old transform discarded rotations smaller than 1.e-8 rad.
+        # At R=1 m its translation error reached 10 nm. Check each side
+        # of each face 4 nm away, then repeat with the rotation reversed.
+        for sign in (1, -1):
+            tilt = sign*5.e-7
+            c, s = math.cos(math.radians(tilt)), math.sin(math.radians(tilt))
+            points = []
+            for angle in (0, 60):
+                for offset in (-4.e-6, 0, 4.e-6):
+                    x, y, z = arc(sign, angle, ds=offset)
+                    points.append((x*c+z*s, y, z*c-x*s))
+            model = bend(sign*60) + f'place M z=0 rotation=Y{tilt:.10f}\n' + WORLD
+            rows = self.probe(model, points, f'tilt{sign}')
+            self.assertEqual([r[1] for r in rows], [0, 1, 1, 1, 0, 0])
+
+    def test_rotated_entrance(self):
+        # In a parent rotated about y by 90 degrees, positive local x
+        # is along global -z. The log and survey must refer to the
+        # entrance, independently of the sign of the curvature.
+        for kind, strength in [('generic', 'DipoleField=1'), ('ideal', 'By=1')]:
+            model = ('box P height=4000 width=4000 length=4000 material=Vacuum\n' +
+                     bend(-60, strength, kind) +
+                     'place M parent=P z=250 x=150\nplace P rotation=Y90 z=1200\n'
+                     'survey file=survey.txt\n')
+            self.probe(model, [(250, 0, 1050)], kind)
+            log = (self.work/kind/'model.in.log').read_text()
+            self.assertIn('relZ=250.0 globZ=1050.0', log)
+            survey = (self.work/kind/'survey.txt').read_text()
+            row, = [line for line in survey.splitlines() if line.startswith(kind+'sectorbend ')]
+            self.check_row(list(map(float, row.split()[2:5])), [250, 0, 1050], atol=.00051)
+
+    def test_geometry_resolution(self):
+        for i, settings in enumerate(('angle=1e-8', 'fieldHeight=1e-11',
+                                      'ironOuterRadius=850.00000000001')):
+            log = self.invalid(bend(60)+'place M z=0 '+settings, str(i))
+            self.assertIn('below Geant4 geometry resolution', log)
+        # Round-off at the outer edge must not leave a hollow iron shell
+        # with a wall thinner than Geant4's radial tolerance.
+        model = bend(60).replace('ironOuterRadius=1150', 'ironOuterRadius=1100.00000000001')
+        model = model.replace('ironInnerRadius=850', 'ironInnerRadius=900').replace(
+            'ironHeight=140', 'ironHeight=80')
+        row, = self.probe(model+'place M z=0\n'+WORLD, [arc(1, 30)], 'thin')
+        self.check_row(row, [0, 1, 0, 0, 0, 0])
+        log = (self.work/'thin'/'model.in.log').read_text()
+        self.assertNotIn('GeomSolids1001', log)
+        self.assertNotIn('GeomVol1002', log)
 
     def test_geometry_participation(self):
         # A small sibling inside a bend must be detected even when none of
@@ -235,10 +367,64 @@ probefield inputFile=points.txt outputFile=fields.txt
                 self.assertNotIn('GeomSolids1001', log)
                 self.assertNotIn('GeomVol1002', log)
 
+    def test_placement_parameters(self):
+        for kind, strength in [('generic', 'DipoleField=1'), ('ideal', 'By=1')]:
+            bad = ['angle=120', 'angle=0', 'fieldHeight=0',
+                   'ironInnerRadius=1300 ironOuterRadius=1200',
+                   'ironHeight=80 ironInnerRadius=1100 ironOuterRadius=900']
+            if kind == 'generic':
+                bad.append('fringe=1 fringeFactor=0')
+            model = bend(60, strength, kind)
+            for i, args in enumerate(bad):
+                with self.subTest(kind=kind, args=args):
+                    log = self.invalid(model+'place M z=0 '+args, kind+str(i))
+                    self.assertIn(kind+'sectorbend:', log)
+                    self.assertNotIn('GeomSolids0002', log)
+            # Start with coincident iron and bore. A smaller placed bore
+            # restores the iron, and the new angle reverses the bend.
+            model = model.replace('Radius=850', 'Radius=900').replace(
+                'Radius=1150', 'Radius=1100').replace('ironHeight=140', 'ironHeight=80')
+            model += 'place M z=0 angle=-90 fieldHeight=42\n' + WORLD
+            x, _, z = arc(-1, 45)
+            model += ('box test height=2 width=2 length=2 material=Vacuum\n'
+                      f'place test x={x} y=30 z={z}\n')
+            rows = self.probe(model, [arc(-1, 75), arc(1, 30), (x, 30, z)], kind)
+            for row, by in zip(rows, (1, 0, 0)):
+                self.check_row(row, [0, by, 0, 0, 0, 0])
+            log = (self.work/kind/'model.in.log').read_text()
+            self.assertIn(f"box 'test' intersects {kind}sectorbend 'M'", log)
+
     def test_invalid_angle(self):
         for angle in (0, -91, 91):
             log = self.invalid(bend(angle), str(angle))
             self.assertIn('0 < |angle| <= 90', log)
+
+    def test_rolled_bend(self):
+        # The roll is about the incoming beam. Check the world field, then
+        # the exit and tangent of cornerarc by tracking to a local detector.
+        roll = math.radians(30)
+        c, s = math.cos(roll), math.sin(roll)
+        for sign in (-1, 1):
+            folder = self.folder(f'roll{sign}')
+            x, _, z = arc(sign, 30)
+            (folder/'probe.txt').write_text(point_file([(c*x, s*x, 1000+z)]))
+            model = '''param histoFile="" worldMaterial=Vacuum maxStep=.1
+param minStep=1e-5 deltaOneStep=1e-6 deltaIntersection=1e-6 epsMin=1e-9 epsMax=1e-7
+physics FTFP_BERT doStochastics=0
+beam gaussian particle=proton meanMomentum=299.792458 nEvents=1 beamZ=500
+''' + bend(sign*60, f'DipoleField={-sign} fringe=0') + f'''place M z=1000 rotation=Z30
+cornerarc z=1000 centerRadius=1000 angle={sign*60} rotation=Z30
+virtualdetector D width=400 height=200 length=1 format=ascii coordinates=local filename=hit.txt
+place D z=$Zcl+100.5
+probefield inputFile=probe.txt outputFile=field.txt
+'''
+            (folder/'roll.in').write_text(model)
+            log = launch(folder, 'roll.in')
+            self.assertIn('Total geometry errors = 0', log)
+            field, = values(folder/'field.txt')
+            self.check_row(field[4:], [sign*s, -sign*c, 0, 0, 0, 0])
+            hit, = values(folder/'hit.txt')
+            self.check_row(hit[:6], [0, 0, -.5, 0, 0, 299.792458], atol=.001)
 
     def test_tracking(self):
         fields, (outside, inside) = run_sector(self.work)
@@ -276,6 +462,74 @@ probefield inputFile=points.txt outputFile=fields.txt
                 log = (self.work/name/'model.in.log').read_text()
                 self.assertIn('Total geometry errors = 0 ', log)
                 self.assertNotIn('GeomVol1002', log)
+
+    def test_common_face(self):
+        for kind, strength in [('ideal', 'By'), ('generic', 'DipoleField')]:
+            for sign in (-1, 1):
+                # Both fields point along +y. At the seam the downstream
+                # sector supplies the whole field even at the radial edges.
+                a = 75
+                name = f'{kind}{sign}'
+                model = (bend(sign*a, strength+'=1', kind) +
+                         bend(sign*10, strength+'=2', kind).replace(' M ', ' N ') +
+                         'place M z=0\n' +
+                         f'cornerarc z=0 centerRadius=1000 angle={sign*a}\n' +
+                         'place N z=$Zcl\n')
+                points = [arc(sign, a, r=r, ds=d) for r in (900, 1000, 1100)
+                          for d in (-1e-5, 0, 1e-5)]
+                rows = self.probe(model, points, name)
+                for row, by in zip(rows, (1, 2, 2)*3):
+                    self.check_row(row, [0, by, 0, 0, 0, 0])
+                log = (self.work/name/'model.in.log').read_text()
+                self.assertIn('Total geometry errors = 0 ', log)
+                self.assertNotIn('GeomVol1002', log)
+
+    def test_distant_placement(self):
+        # A decimal z near one kilometre loses more absolute precision
+        # in translation than a calculation local to a one-metre bend.
+        for origin in (0, 1_000_000):
+            for sign in (-1, 1):
+                model = (bend(30*sign)+'place M z='+str(origin)+'\n'+WORLD)
+                points, targets = [], []
+                for r in (900, 1000.2, 1100):
+                    for d in (-1e-4, 0, 1e-4):
+                        x, y, z = arc(sign, 30, r)
+                        # Shift the azimuth slightly on the same circle.
+                        if d:
+                            x, y, z = arc(sign, 30+math.degrees(d/r), r)
+                        points.append((x, y, z+origin))
+                        targets.append(int(d < 0))
+                    x, y, z = arc(sign, 15, r)
+                    points.append((x, y, z+origin))
+                    targets.append(1)
+                rows = self.probe(model, points, f'{sign}-{origin}')
+                for p, row, by in zip(points, rows, targets):
+                    with self.subTest(point=p):
+                        self.check_row(row, [0, by, 0, 0, 0, 0])
+
+    def test_small_angle(self):
+        # At a radius of 100 km a 0.5 mdeg bend still has an arc length
+        # of 873 mm. Its exit and tangent determine the next placement.
+        radius, a = 1e8, math.radians(.0005)
+        for sign in (1, -1):
+            model = (bend(sign*.0005, 'DipoleField=1')
+                     .replace('fieldCenterRadius=1000', f'fieldCenterRadius={radius}')
+                     .replace('fieldInnerRadius=900', f'fieldInnerRadius={radius-100}')
+                     .replace('fieldOuterRadius=1100', f'fieldOuterRadius={radius+100}')
+                     .replace('ironHeight=140', 'ironHeight=0'))
+            model += (f'place M z=0\ncornerarc z=0 centerRadius={radius} angle={sign*.0005}\n'
+                      'box next width=10 height=10 length=2000 material=Vacuum\n'
+                      'place next z=$Zcl+1000\nsurvey file=survey.txt\n')
+            x = sign*radius*2*math.sin(a/2)**2
+            z = radius*math.sin(a)
+            rows = self.probe(model, [(x, 0, z-.01), (x, 0, z+.01)], str(sign))
+            for row, by in zip(rows, (1, 0)):
+                self.check_row(row, [0, by, 0, 0, 0, 0])
+            survey = (self.work/str(sign)/'survey.txt').read_text()
+            line, = [r for r in survey.splitlines() if r.startswith('box next ')]
+            self.check_row(list(map(float, line.split()[2:])),
+                           [x, 0, z, x+2000*sign*math.sin(a), 0, z+2000*math.cos(a)],
+                           atol=.00051, rtol=0)
 
     def test_long_fringe_scale(self):
         # Deliberately large scale to test the cutoff in units of depth.

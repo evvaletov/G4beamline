@@ -1,3 +1,4 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 //	BLCMDcornerarc.cc
 /*
 This source file is part of G4beamline, http://g4beamline.muonsinc.com
@@ -16,6 +17,9 @@ GNU General Public License for more details.
 http://www.gnu.org/copyleft/gpl.html
 */
 
+#include <cmath>
+#include <cstdio>
+#include <memory>
 #include "G4UserLimits.hh"
 #include "G4StepPoint.hh"
 #include "G4Step.hh"
@@ -136,66 +140,76 @@ int BLCMDcornerarc::command(BLArgumentVector& argv, BLArgumentMap& namedArgs)
 		return -1;
 	}
 
-	BLCMDcornerarc *t = new BLCMDcornerarc(defaultCornerArc);
-	t->z = -DBL_MAX;
-	int retval = t->handleNamedArgs(namedArgs);
+	const int errors = getErrorCount();
+	BLCMDcornerarc arc(defaultCornerArc);
+	arc.z = -DBL_MAX;
+	if(arc.handleNamedArgs(namedArgs) != 0 || getErrorCount() != errors) return -1;
 
-	if(t->z == -DBL_MAX) {
-		printError("cornerarc: z must be specified");
+	if(arc.z == -DBL_MAX || !std::isfinite(arc.z) || !std::isfinite(arc.radiusCut)) {
+		printError("cornerarc: z must be specified, z and radiusCut must be finite");
 		return -1;
 	}
 
-	G4double angleAbs = fabs(t->angle);
+	G4double angleAbs = fabs(arc.angle);
 
-	if(angleAbs < 0.00001 || angleAbs > 3.1416/2.0) {
+	if(!(angleAbs > 0 && angleAbs <= 90*deg)) {
 		printError("cornerarc: invalid angle (0<|angle|<=90 degrees)");
 		return -1;
 	}
-	if(t->centerRadius < 0.001*mm) {
+	if(!(arc.centerRadius > 0) || !std::isfinite(arc.centerRadius)) {
 		printError("cornerarc: invalid centerRadius");
 		return -1;
 	}
 
 	// Compute the angles for the 3 corners that approximate the arc
 
-	G4double beta = acos(sin(angleAbs/2.0)/(angleAbs/2.0));
-	G4double phi1 = angleAbs/2.0 - beta;
-	G4double phi2 = beta + beta;
-	G4double deltaz = t->centerRadius * angleAbs / 2.0;
+	// For weak bends sin(h)/h can round to one. Use the small-angle
+	// series for acos(sin(h)/h) before cancellation becomes important.
+	const double h = angleAbs/2;
+	const double beta = h < 1.e-3 ? h*(1-h*h/90)/std::sqrt(3.0)
+	                              : std::acos(std::sin(h)/h);
+	const double phi1 = h-beta;
+	const double phi2 = 2*beta;
+	const double deltaz = arc.centerRadius*h;
+	const double mid = arc.z+deltaz;
+	arc.finalZ = mid+deltaz;
+	if(!(arc.z < mid && mid < arc.finalZ && std::isfinite(arc.finalZ))) {
+		printError("cornerarc: cannot resolve the arc length at this z");
+		return -1;
+	}
 
-	// Get the rotationMatrix around z (actually more general)
-	char temp[64];
-	G4RotationMatrix zrot, invzrot;
-	if(t->rotation.size() > 0) {
-		sprintf(temp,"%s",t->rotation.c_str());   
-		zrot = *stringToRotationMatrix(temp);
-		invzrot = zrot.inverse();
-        }
+	// Apply and undo the bend-plane rotation at each corner, following
+	// Jean-Francois Ostiguy. Keep full angular precision. Rounding the
+	// angles to six decimal degrees misaligns adjoining sector faces.
+	G4RotationMatrix zrot;
+	if(!arc.rotation.empty()) {
+		std::unique_ptr<G4RotationMatrix> rotation(stringToRotationMatrix(arc.rotation));
+		if(!rotation || getErrorCount() != errors) return -1;
+		zrot = *rotation;
+	}
+	const double direction = arc.angle > 0 ? 1 : -1;
+	auto cornerRotation = [&](double phi) {
+		G4RotationMatrix turn;
+		turn.rotateY(direction*phi);
+		return zrot*turn*zrot.inverse();
+	};
+	G4RotationMatrix m1 = cornerRotation(phi1);
+	G4RotationMatrix m2 = cornerRotation(phi2);
+	G4RotationMatrix m3 = m1;
 
-	// Get the rotationMatrix-s for the 3 corners
-        // When specified, a cornerarc z-rotation (around the beam axis) is
-	// applied before and undone after each of the three corners of the
-	// cornerarc. This is done to preserve the orientation of the
-	// centerline transverse coordinates.
-	// This corrected code came from Jean-Francois Ostiguy.
- 	sprintf(temp,"Y%.6f",(t->angle>0.0 ? phi1 : -phi1)/deg); 
-	G4RotationMatrix m1 = zrot * (*stringToRotationMatrix(temp)) * invzrot;
-	sprintf(temp,"Y%.6f",(t->angle>0.0 ? phi2 : -phi2)/deg);
-	G4RotationMatrix m2 = zrot * (*stringToRotationMatrix(temp)) * invzrot;
-	sprintf(temp,"Y%.6f",(t->angle>0.0 ? phi1 : -phi1)/deg);
-	G4RotationMatrix m3 = zrot * (*stringToRotationMatrix(temp)) * invzrot;
+	BLCoordinates::corner(arc.z,     &m1, arc.radiusCut);
+	BLCoordinates::corner(mid,      &m2, arc.radiusCut);
+	BLCoordinates::corner(arc.finalZ,&m3, arc.radiusCut);
 
-	BLCoordinates::corner(t->z,              &m1, t->radiusCut);
-	BLCoordinates::corner(t->z+deltaz,       &m2, t->radiusCut);
-	BLCoordinates::corner(t->z+deltaz+deltaz,&m3, t->radiusCut);
+	// The next element can start at z=$Zcl. The six significant digits
+	// of the default numeric parameter conversion can leave a gap.
+	char last[48];
+	std::snprintf(last,sizeof last,"%.17g",arc.finalZ);
+	Param.setParam("Zcl",G4String(last));
 
-	t->finalZ = t->z+deltaz+deltaz;
+	arc.print("");
 
-	Param.setParam("Zcl",t->finalZ);
-
-	t->print("");
-
-	return retval;
+	return 0;
 }
 
 void BLCMDcornerarc::defineNamedArgs()
