@@ -1,6 +1,6 @@
-# Corrections and extensions to G4beamline 3.08
+# G4beamline 3.08-EV
 
-This independent distribution by Eremey Valetov is based on [G4beamline](https://www.muonsinc.com/Website1/tiki-index.php?page=G4beamline) by Tom Roberts and collaborators at Muons, Inc. The changes address sector fields, field-map input and output, expression evaluation, tracking and parallel execution. The command name remains `g4bl`. Its opening message identifies the modified distribution.
+G4beamline 3.08-EV is Eremey Valetov’s independent distribution of [G4beamline 3.08](https://www.muonsinc.com/Website1/tiki-index.php?page=G4beamline) by Tom Roberts and collaborators at Muons, Inc. The changes address sector fields, field-map input and output, expression evaluation, tracking and parallel execution. The command name remains `g4bl`. The opening message gives the version as `3.08-EV`.
 
 ## Build the command-line programs on Linux
 

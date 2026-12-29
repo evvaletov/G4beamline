@@ -1,4 +1,4 @@
-# Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
+# Modified 28 and 29 December 2026 for Eremey Valetov's G4beamline 3.08-EV distribution.
 #	CMakeLists.txt for G4beamline
 #
 #	Options:
@@ -26,7 +26,7 @@ project(G4beamline)
 ### This is the only definition of G4BLVERSION
 ### (Everybody else gets it from here. Some use grep+sed; don't change syntax.)
 ###
-set(G4BLVERSION 3.08)
+set(G4BLVERSION 3.08-EV)
 message(STATUS "G4BLVERSION=${G4BLVERSION}")
  
 # install must be the same as $PWD (the binary dir)

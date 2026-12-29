@@ -4,7 +4,7 @@ The [reproduction instructions](../checks/README.md) distinguish the sector stud
 
 ## Sector field and tracking
 
-The comparison changes only `BLCMDgenericsectorbend.cc` in the same Geant4 11.5.0 build. The starting file and the [two edits of 2023](https://groups.google.com/a/muonsinc.com/g/g4beamline/c/_0FSG56xpIw) are checked by digest. The third implementation is the present revision. The field radius is 1 m, the radial aperture 0.9 to 1.1 m, and the full height 80 mm. For the hard-edge calculation the 10 mm square mesh contains 52,800 points per plane. The negative-bend window is the reflection of the positive one in x = 0.
+The comparison changes only `BLCMDgenericsectorbend.cc` in the same Geant4 11.5.0 build. The starting file and the [two edits of 2023](https://groups.google.com/a/muonsinc.com/g/g4beamline/c/_0FSG56xpIw) are checked by digest. The rows labelled “Revised” use the sector field calculation in G4beamline 3.08-EV. The field radius is 1 m, the radial aperture 0.9 to 1.1 m, and the full height 80 mm. For the hard-edge calculation the 10 mm square mesh contains 52,800 points per plane. The negative-bend window is the reflection of the positive one in x = 0.
 
 | Nonzero samples | +60°, y = 0 | +60°, y = 41 mm | −60°, y = 0 | −60°, y = 41 mm |
 |---|---:|---:|---:|---:|

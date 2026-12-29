@@ -1,12 +1,12 @@
-# Changes to G4beamline 3.08
+# G4beamline 3.08-EV
 
-This is an independent distribution by Eremey Valetov. Dates below give the earliest version identified for each change. The numerical examples use the current implementation. [Build instructions](../README.md) and [reproduction instructions](../checks/README.md) are available separately.
+We give the year in which we first made each change. The descriptions and numerical examples refer to 3.08-EV. [Build instructions](../README.md) and [reproduction instructions](../checks/README.md) are available separately.
 
 ## Sector bending magnets
 
-Users [reported](https://groups.google.com/a/muonsinc.com/g/g4beamline/c/rV6yI1UKhJM) an extra magnetic field on the far side of the centre of curvature. The ratio used in the inverse tangent in `genericsectorbend` is the same for two diametrically opposite points. A separate entrance test also admits a strip outside the magnet. A [suggestion by V. Rodin](https://groups.google.com/a/muonsinc.com/g/g4beamline/c/sSAlT6Zad98) led to the [two changes shared by E. Valetov in April 2023](https://groups.google.com/a/muonsinc.com/g/g4beamline/c/_0FSG56xpIw). Those changes suffice for the positive hard-edge example in the median plane. For the negative bend the extra field remains, and the entrance plane and entrance fringe are lost. Neither implementation limits the field height in the body.
+Users [reported](https://groups.google.com/a/muonsinc.com/g/g4beamline/c/rV6yI1UKhJM) an extra magnetic field on the far side of the centre of curvature. The ratio used in the inverse tangent in `genericsectorbend` is the same for two diametrically opposite points. A separate entrance test also admits a strip outside the magnet. A [suggestion by V. Rodin](https://groups.google.com/a/muonsinc.com/g/g4beamline/c/sSAlT6Zad98) led us to [revise the field boundaries in April 2023](https://groups.google.com/a/muonsinc.com/g/g4beamline/c/_0FSG56xpIw). For a numerical comparison with the original and the April 2023 routines, see the [sector examples](../checks/sector).
 
-### Coordinates and faces, 2026
+### Coordinates and faces
 
 In the element frame the origin is the centre of the entrance face, the incident direction is +z and y is vertical. A positive bend goes towards +x. The angle is given in degrees with `0 < |angle| <= 90`. The dimensions and angle must be resolvable by Geant4. In the following formulae the absolute angle β is in radians, σ is the sign of the angle, R is `fieldCenterRadius`, a and b are the inner and outer field radii, and h is the full `fieldHeight`.
 
@@ -51,7 +51,7 @@ The sector commands do not change global tracking parameters. The common Geant4 
 
 ## Cylindrical maps
 
-The 2023 reader added seven-column data with an azimuthal magnetic field. In 2026 the reader and writer were extended to handle declared point layouts, component arrays, reflection and resampling with `printfield`. Lengths are in mm, magnetic fields in T, electric fields in MV/m and time in ns.
+In 2023 we added seven-column input with an azimuthal magnetic field. The distribution supports declared point layouts, component arrays, reflection and resampling with `printfield`. Lengths are in mm, magnetic fields in T, electric fields in MV/m and time in ns.
 
 | Point command | Values on each row |
 |---|---|
@@ -97,7 +97,7 @@ Interpolation requires at least two distinct points along each mesh axis. The lo
 
 ## Expressions, RF and tracking
 
-- D. Arseneau [reported](https://groups.google.com/a/muonsinc.com/g/g4beamline/c/VndYNPlhB68) the exponent problem in 2020. The 2026 version passes expressions directly to CLHEP. For example `2*-1.03e-03` gives −0.00206.
+- D. Arseneau [reported](https://groups.google.com/a/muonsinc.com/g/g4beamline/c/VndYNPlhB68) the exponent problem in 2020. For older CLHEP evaluators G4beamline put parentheses around signed operands, changing `2*-3` to `2*(-3)`. The same routine could split a number at the sign of its exponent. In 2026 we removed the workaround. CLHEP evaluates `2*-1.03e-03` directly and gives −0.00206.
 - A [workaround for nested conditionals](https://groups.google.com/a/muonsinc.com/g/g4beamline/c/VDRe8RI_xYY) was shared in 2021. The 2026 change prevents an `elseif` in a skipped inner block from selecting an outer branch.
 - The 2026 RF changes handle a fixed gradient and time offset in `rfdevice`. Automatic phasing still needs a timing particle. Failure to read a field map is reported during input.
 - A [2020 report](https://groups.google.com/a/muonsinc.com/g/g4beamline/c/DkYPPogfJrQ) identified repeated rotation of the same polarisation vector. In 2026 the beam command was changed to rotate a copy for each track. An omitted spin uses the beam setting, while an explicit zero is retained. Nonfinite data and invalid integer identifiers are diagnosed before conversion. A massive particle can start at rest.
