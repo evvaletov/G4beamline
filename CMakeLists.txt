@@ -105,6 +105,8 @@ set_property(SOURCE g4bl/Geant4Data.cc TARGET_DIRECTORY ${data_targets}
 ###
 install(DIRECTORY Resources bin doc examples share test validation 
 	DESTINATION . USE_SOURCE_PERMISSIONS)
-install(FILES COPYING doc/README.txt DESTINATION .)
+install(DIRECTORY checks DESTINATION . USE_SOURCE_PERMISSIONS
+        PATTERN "__pycache__" EXCLUDE PATTERN "*.pyc" EXCLUDE)
+install(FILES COPYING README.md doc/README.txt DESTINATION .)
 
 add_subdirectory(finalize)
