@@ -3,7 +3,7 @@
 from decimal import Decimal, localcontext
 import math
 
-from common import Model, run_sector
+from common import Model, launch, point_file, run_sector, values
 
 BEND = """{kind}sectorbend M angle={angle} fieldCenterRadius=1000 fieldInnerRadius=900 fieldOuterRadius=1100 fieldHeight=80 ironInnerRadius=850 ironOuterRadius=1150 ironHeight=140 {strength}
 """
@@ -71,6 +71,36 @@ class Sectors(Model):
             good, ghost = self.probe(model, [(20, x, z+100), (20, -2000-x, 100-z)], kind)
             self.check_row(good, [-1, 0, 0, 0, 0, 0])
             self.check_row(ghost, [0]*6)
+
+    def test_rotated_iron(self):
+        # With the bend rotated about y the field is parallel to both
+        # trajectories. Only the proton through the sector hits the iron.
+        for kind, strength in [('generic', 'DipoleField=1 fringe=0'), ('ideal', 'By=1')]:
+            for sign in (1, -1):
+                with self.subTest(kind=kind, sign=sign):
+                    folder = self.folder(f'{kind}{sign}')
+                    x, _, z = arc(sign, 15)
+                    # An on-orbit point and its image through the centre.
+                    pair = [(z, 100-x), (-z, 100-2*sign*1000+x)]
+                    (folder/'particles.txt').write_text('#BLTrackFile\n#columns\n' + ''.join(
+                        f'{X} -100 {Z} 0 200 0 0 2212 {i} 1 0 1\n'
+                        for i, (X, Z) in enumerate(pair, 1)))
+                    model = """param histoFile="" worldMaterial=Vacuum maxStep=1
+physics FTFP_BERT doStochastics=0
+beam ascii filename=particles.txt
+""" + bend(sign*30, strength+' kill=1', kind) + """place M z=100 rotation=Y90
+virtualdetector D width=5000 height=5000 length=1 filename=det.txt format=ascii
+place D rotation=X-90 y=150 z=0
+probefield inputFile=points.txt outputFile=fields.txt
+"""
+                    (folder/'model.in').write_text(model)
+                    (folder/'points.txt').write_text(point_file([(X, 0, Z) for X, Z in pair]))
+                    log = launch(folder, 'model.in')
+                    self.assertIn('Total geometry errors = 0', log)
+                    field, ghost = values(folder/'fields.txt')
+                    self.check_row(field[4:], [0, 1, 0, 0, 0, 0])
+                    self.check_row(ghost[4:], [0]*6)
+                    self.assertEqual([v[8] for v in values(folder/'det.txt')], [2])
 
     def test_fringe(self):
         for angle in [60, -60, 90, -90]:
