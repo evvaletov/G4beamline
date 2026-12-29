@@ -1,3 +1,4 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 //	g4bl.cc - Main program for g4beamline
 // DEBUG_INPUT is for testing, used only if no command-line parameters 
 // (e.g. in debugger)
@@ -76,6 +77,7 @@ void startupPrint()
     printf("*************************************************************\n");
     printf(" g4beamline version: %s                        (%s)\n",
 					    QUOTE(G4BLVERSION),__DATE__);
+    printf(" Independent distribution with changes by Eremey Valetov\n");
     printf("                      Copyright : Tom Roberts, Muons, Inc.\n");
     printf("                        License : Gnu Public License\n");
     printf("                            WWW : http://g4beamline.muonsinc.com");
@@ -172,7 +174,14 @@ int main(int _argc, char *_argv[])
 	printf("LD_LIBRARY_PATH='%s'\n",path.c_str());
 #endif
 	// find the Geant4 data sets, put them into my environment
-	if(!Geant4Data::setup()) Geant4Data::runG4bldata();
+	if(!Geant4Data::setup(false)) {
+#ifdef G4BL_GUI
+		Geant4Data::runG4bldata();
+#else
+		fprintf(stderr,"Set GEANT4_DATA_DIR or source the Geant4 environment script.\n");
+		return 1;
+#endif
+	}
 	Geant4Data::printEnv();
 
 	// initialize and set up MPI, if appropriate.

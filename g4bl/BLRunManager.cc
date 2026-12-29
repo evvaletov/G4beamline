@@ -1,5 +1,7 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 /*	BLRunManager.cc - based on G4RunManager.cc of Geant4 9.0. */
 
+#include "G4Version.hh"
 #include "G4StateManager.hh"
 #include "G4TransportationManager.hh"
 #include "G4ProcessTable.hh"
@@ -266,7 +268,11 @@ void BLRunManager::beamOnCollective(int nEvents)
 	for(nev=0; nev<nEvents; ++nev) {
 		currentEvent = GenerateEvent(nev);
 		if(!currentEvent || runAborted) break;
+#if G4VERSION_NUMBER >= 1120
+		stackManager->PrepareNewEvent(currentEvent);
+#else
 		stackManager->PrepareNewEvent();
+#endif
 		manager->BeginOfEventAction(currentEvent);
 		G4TrackVector *tv=transformer->GimmePrimaries(currentEvent,0);
 		int evId=currentEvent->GetEventID();

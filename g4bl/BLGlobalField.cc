@@ -1,3 +1,4 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 //	BLGlobalField.cc
 /*
 This source file is part of G4beamline, http://g4beamline.muonsinc.com
@@ -19,6 +20,7 @@ http://www.gnu.org/copyleft/gpl.html
 #include <time.h>
 #include <cmath>
 
+#include "G4Version.hh"
 #include "G4EqMagElectricField.hh"
 #include "G4TransportationManager.hh"
 #include "G4FieldManager.hh"
@@ -40,7 +42,11 @@ BLSetParam deltaChord("deltaChord","3.0","Geant4 tracking parameter");
 BLSetParam deltaOneStep("deltaOneStep","0.01","Geant4 tracking parameter");
 BLSetParam deltaIntersection("deltaIntersection","0.1","Geant4 tracking parameter");
 BLSetParam epsMin("epsMin","2.5e-7","Geant4 tracking parameter");
+#if G4VERSION_NUMBER >= 1120
+BLSetParam epsMax("epsMax","0.01","Geant4 tracking parameter");
+#else
 BLSetParam epsMax("epsMax","0.05","Geant4 tracking parameter");
+#endif
 BLSetParam fieldVoxels("fieldVoxels","200,200,200","Size of voxels for field computation (mm)");
 
 bool BLGlobalField::spinTracking = false;

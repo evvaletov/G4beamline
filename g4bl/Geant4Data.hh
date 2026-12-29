@@ -1,3 +1,4 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 //	Geant4Data.hh - list of Geant4 datasets
 #ifndef GEANT4DATA_HH
 #define GEANT4DATA_HH
@@ -34,6 +35,7 @@ public:
 	/// if check is false, returns the default directory name.
 	/// Returns:
 	///    the contents of getG4blDir()/.data, if present, or
+	///    $GEANT4_DATA_DIR, if present, or
 	///    $HOME/Geant4Data
 	/// On Windows, if $HOME/Geant4Data is not present then
 	/// C:\Geant4Data is returned.

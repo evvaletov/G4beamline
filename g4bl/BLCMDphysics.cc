@@ -1,3 +1,4 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 //	BLCMDphysics.cc
 /*
 This source file is part of G4beamline, http://g4beamline.muonsinc.com
@@ -149,7 +150,7 @@ public:
 		limit = 0.0;
 	}
 
-	G4VProcess *clone() { return new TrackTimeLimiter(*this); }
+	G4VProcess *clone() { return new TrackTimeLimiter(maxTime); }
 
 	virtual G4double PostStepGetPhysicalInteractionLength(
 			const G4Track& track, G4double   previousStepSize, 

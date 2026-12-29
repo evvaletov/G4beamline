@@ -1,3 +1,4 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 //	BLCMDlist.cc
 /*
 This source file is part of G4beamline, http://g4beamline.muonsinc.com
@@ -85,21 +86,21 @@ int BLCMDlist::command(BLArgumentVector& argv, BLArgumentMap& namedArgs)
 	}
 
 	for(unsigned i=0; i<argv.size(); ++i) {
-		if(argv[i].compareTo("commands",G4String::ignoreCase) == 0) {
+		if(G4StrUtil::icompare(argv[i], "commands") == 0) {
 			printf("\nCommands:\n---------\n");
 			G4String s("help");
 			doCommand(s);
-		} else if(argv[i].compareTo("particles",G4String::ignoreCase) == 0) {
+		} else if(G4StrUtil::icompare(argv[i], "particles") == 0) {
 			printf("\nParticles:\n----------\n");
 			listParticles();
-		} else if(argv[i].compareTo("physics",G4String::ignoreCase) == 0) {
+		} else if(G4StrUtil::icompare(argv[i], "physics") == 0) {
 			printf("\nPhysics lists:\n--------------\n");
 			G4String s("physics");
 			doCommand(s);
-		} else if(argv[i].compareTo("materials",G4String::ignoreCase) == 0) {
+		} else if(G4StrUtil::icompare(argv[i], "materials") == 0) {
 			G4String s("material");
 			doCommand(s);
-		} else if(argv[i].compareTo("processes",G4String::ignoreCase) == 0) {
+		} else if(G4StrUtil::icompare(argv[i], "processes") == 0) {
 			if(BLManager::getObject()->getPhysics() == 0) {
 				printf("cannot list processes -- no physics registered.\n");
 				return 0;

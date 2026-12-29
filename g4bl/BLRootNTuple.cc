@@ -1,3 +1,4 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 //	RootNTuple.cc
 /*
 This source file is part of G4beamline, http://g4beamline.muonsinc.com
@@ -19,6 +20,7 @@ http://www.gnu.org/copyleft/gpl.html
 #ifdef G4BL_ROOT
 
 #include <stdio.h>
+#include <signal.h>
 #include <vector>
 #include <time.h>
 

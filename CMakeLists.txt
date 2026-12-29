@@ -1,3 +1,4 @@
+# Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 #	CMakeLists.txt for G4beamline
 #
 #	Options:
@@ -7,34 +8,14 @@
 #		G4BL_GUI	enables the GUI programs. Requires Qt 5.X,
 #				which cmake must be able to find. Can be OFF
 #				only on Linux (e.g. for a supercomputer).
-#		G4BL_ROOT	enables using Root. ROOT_DIR must be valid
-#				(defaults to $ENV{ROOTSYS}).
-#		G4BL_GSL	enables commands that use the GSL library.
-#				GSL_DIR must be valid (defaults to 
-#				$ENV{GSL_DIR}).
-#		G4BL_FFTW	enables commands that use the FFTW library.
-#				FFTW_DIR must be valid (defaults to 
-#				$ENV{FFTW_DIR}).
-#		G4BL_MPI	enables MPI. The file MPI.cmake must have a
-#				configuration for MPI specific to the system
-#				on which the build is running.
-#	These options are defined in this file, but their corresponding
-#	_DIR variable is set where they are used.
+#       G4BL_ROOT   use ROOT (ROOT_DIR or CMAKE_PREFIX_PATH)
+#       G4BL_GSL    use GSL (GSL_DIR is an optional prefix)
+#       G4BL_FFTW   use single-precision FFTW (FFTW_DIR is an optional prefix)
+#       G4BL_MPI    find the selected MPI C++ compiler wrapper
+#       G4BL_PACKAGE   run the upstream distribution scripts during install
 #
-#	Geant4 is found in GEANT4_DIR, which defaults to $ENV{GEANT4_DIR}.
-#
-#	NOTE: the install directory MUST be the same as CMAKE_BINARY_DIR.
-#	The programs are run from there. (This is set below.)
-#
-#	NOTE: "make install" on Mac OS X constructs Help.html, so it MUST
-#	be run before any other OS. It also constructs the source distribution.
-#
-#	NOTE: the finalize directory is used for CMake sequencing -- it comes
-#	last. finalize/CMakeLists.txt constructs the appropriate distribution
-#	in "make install".
-#
-#	NOTE: On Windows the GnuWin32 tools must be installed, so g4bldata
-#	can include its bsdtar in the install package.
+# Geant4 may be supplied via Geant4_DIR, GEANT4_DIR or CMAKE_PREFIX_PATH.
+# For consistency with g4bltest and the front ends install into the build tree.
 #
 cmake_minimum_required(VERSION 3.18)
 cmake_policy(SET CMP0043 NEW)
@@ -59,9 +40,13 @@ set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Release only" FORCE)
 
 # Configuration options
 message(STATUS "")
-set(G4BL_VISUAL ON CACHE BOOL "Build with visualization (incl. OGLSQt).")
+set(default_gui ON)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(default_gui OFF)
+endif()
+option(G4BL_GUI "Build the GUI programs (g4blgui, g4bldata)." ${default_gui})
+option(G4BL_VISUAL "Build with visualization (incl. OGLSQt)." ${G4BL_GUI})
 message(STATUS "G4BL_VISUAL=${G4BL_VISUAL}")
-set(G4BL_GUI ON CACHE BOOL "Build the GUI programs (g4blgui, g4bldata).")
 message(STATUS "G4BL_GUI=${G4BL_GUI}")
 set(G4BL_ROOT ON CACHE BOOL "Build with Root.")
 message(STATUS "G4BL_ROOT=${G4BL_ROOT}")
@@ -69,6 +54,7 @@ set(G4BL_GSL ON CACHE BOOL "Use GSL Library.")
 message(STATUS "G4BL_GSL=${G4BL_GSL}")
 set(G4BL_FFTW ON CACHE BOOL "Use FFTW Library")
 message(STATUS "G4BL_FFTW=${G4BL_FFTW}")
+option(G4BL_PACKAGE "Bundle the legacy distribution at install time" OFF)
 set(G4BL_MPI OFF CACHE BOOL "Build with MPI.")
 message(STATUS "G4BL_MPI=${G4BL_MPI}")
 set(GEANT4_DIR "$ENV{GEANT4_DIR}" CACHE PATH "Directory containing Geant4")
@@ -90,7 +76,7 @@ endif()
 
 if(G4BL_ROOT)
 	set(ROOT_DIR "$ENV{ROOTSYS}" CACHE PATH "Directory containing Root")
-	if(NOT IS_DIRECTORY ${ROOT_DIR})
+	if(ROOT_DIR AND NOT IS_DIRECTORY "${ROOT_DIR}")
 		message(FATAL_ERROR "ROOT_DIR=${ROOT_DIR} does not exist")
 	endif()
 endif()
@@ -106,11 +92,19 @@ if(G4BL_GUI)
 	add_subdirectory(g4bldata)
 endif()
 
+# Only the dataset helper needs the generated Geant4Datasets.hh.
+set(data_targets g4bl g4bltest g4blmpi)
+if(G4BL_GUI)
+    list(APPEND data_targets g4blgui g4bldata)
+endif()
+set_property(SOURCE g4bl/Geant4Data.cc TARGET_DIRECTORY ${data_targets}
+             APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_BINARY_DIR}")
+
 ###
 ### installation
 ###
 install(DIRECTORY Resources bin doc examples share test validation 
 	DESTINATION . USE_SOURCE_PERMISSIONS)
-install(FILES doc/README.txt DESTINATION .)
+install(FILES COPYING doc/README.txt DESTINATION .)
 
 add_subdirectory(finalize)

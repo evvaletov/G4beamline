@@ -1,0 +1,2 @@
+# Preserve the original line endings of the track file implementation.
+g4bl/BLTrackFile.cc -text whitespace=cr-at-eol

@@ -1,3 +1,4 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 //	BLManager.cc
 /*
 This source file is part of G4beamline, http://g4beamline.muonsinc.com
@@ -64,6 +65,9 @@ http://www.gnu.org/copyleft/gpl.html
 #endif
 
 #include "mysnprintf.hh"
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 extern void g4bl_exit(int); // in g4beamline.cc
 
@@ -96,6 +100,8 @@ public:
 	    }
 	}
 
+	// A clone has fresh per-track state and must not register itself again.
+	ZStepLimiter(const ZStepLimiter &other) : G4VProcess(other), change() {}
 	G4VProcess *clone() { return new ZStepLimiter(*this); }
 
 	static void setMaxStep(G4double ms) { maxStep = ms; }

@@ -1,3 +1,4 @@
+# Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 #	CMakeLists.txt for finalize - install code that runs after
 #	all other directories are installed
 cmake_minimum_required(VERSION 3.18)
@@ -47,11 +48,14 @@ if(${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
 ### Linux
 ###
 elseif(${CMAKE_SYSTEM_NAME} MATCHES "Linux")
+    if(G4BL_PACKAGE)
 	# copy in all shared libraries 
 	install(CODE "execute_process(COMMAND ${CMAKE_SOURCE_DIR}/scripts/linux_libraries --all)")
 
 	# construct the G4beamline distribution for Linux
 	install(CODE "execute_process(COMMAND ${CMAKE_SOURCE_DIR}/scripts/distrib-linux ${G4BLVERSION})")
+
+    endif()
 
 ###
 ### Windows

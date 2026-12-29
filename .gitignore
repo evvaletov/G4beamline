@@ -1,0 +1,9 @@
+/build*/
+/install/
+/doc/*.pdf
+/g4bl/UNUSED/
+/share/g4beamline/.xvpics/
+__pycache__/
+*.pyc
+*.root
+/test*.dir/

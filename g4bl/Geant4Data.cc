@@ -1,3 +1,4 @@
+// Modified 28 December 2026 for Eremey Valetov's independent G4beamline 3.08 distribution.
 //	Geant4Data.cc
 
 #include <stdlib.h>
@@ -17,25 +18,10 @@
 
 // baseURL ends with '/'
 // download URL is baseURL+defs[i].name+".tar.gz"
-std::string Geant4Data::baseURL = "http://muonsinc.com/Geant4Data-3.08/";
+std::string Geant4Data::baseURL = "https://cern.ch/geant4-data/datasets/";
 
-/// These are the datasets for Geant4-v11.0.2
-static Geant4Data defs[] = {
- // env, name, dir, dl_size disk_size, required
- {"G4ABLADATA",       "G4ABLA.3.1",              "G4ABLA3.1",                107286,    "1.1M", false},
- {"G4LEDATA",         "G4EMLOW.8.0",             "G4EMLOW8.0",               326834565, "633M", true},
- {"G4ENSDFSTATEDATA", "G4ENSDFSTATE.2.3",        "G4ENSDFSTATE2.3",          290745,    "1.7M", true},
- {"G4INCLDATA",       "G4INCL.1.0",              "G4INCL1.0",                95840,     "0.2M", false},
- {"G4NEUTRONHPDATA",  "G4NDL.4.6",               "G4NDL4.6",                 599862135, "626M", false},
- {"G4PARTICLEXSDATA", "G4PARTICLEXS.4.0",        "G4PARTICLEXS4.0",          12242648,  "36M",  true},
- {"G4PIIDATA",        "G4PII.1.3",               "G4PII1.3",                 4293607,   "24M",  false},
- {"G4LEVELGAMMADATA", "G4PhotonEvaporation.5.7", "PhotonEvaporation5.7",     10089240,  "44M",  true},
- {"G4RADIOACTIVEDATA","G4RadioactiveDecay.5.6",  "RadioactiveDecay5.6",      1059792,   "14M",  true},
- {"G4REALSURFACEDATA","G4RealSurface.2.2",       "RealSurface2.2",           132506346, "127M", false},
- {"G4SAIDXSDATA",     "G4SAIDDATA.2.0",          "G4SAIDDATA2.0",            38502,     "0.2M", false},
- {"G4TENDLDATA",      "G4TENDL.1.4",             "G4TENDL1.4",               912261874, "888M", false},
- {"G4LENDDATA",       "LEND_GND1.3_ENDF.BVII.1", "LEND_GND1.3_ENDF.BVII.1",  900925783, "2.6G", false},
- {"", "", "", 0, "", false}
+static const Geant4Data defs[] = {
+#include "Geant4Datasets.hh"
 };
 
 bool Geant4Data::setup(bool overwriteEnv)
@@ -52,8 +38,8 @@ bool Geant4Data::setup(bool overwriteEnv)
 			std::string d = dir + "/" + i->dir;
 			struct stat info;
 			if(stat(d.c_str(),&info) == 0) {
-				const char *n = strdup(i->env.c_str());
-				const char *v = strdup(d.c_str());
+				const char *n = i->env.c_str();
+				const char *v = d.c_str();
 #ifndef WIN32
 				setenv(n,v,1);
 #else
@@ -92,7 +78,11 @@ std::string Geant4Data::directory(bool check)
 	}
 	if(retval != "") return retval;
 
-	// Second, look for Geant4Data in HOME
+	// Prefer the data directory exported by the selected Geant4.
+	const char *data = getenv("GEANT4_DATA_DIR");
+	if(data && *data && (!check || stat(data,&info) == 0)) return data;
+
+	// Fall back to Geant4Data in HOME
 	if(getenv("HOME") != 0) {
 		retval = getenv("HOME");
 		retval += "/Geant4Data";
@@ -116,7 +106,7 @@ std::vector<Geant4Data> Geant4Data::list()
 {
 	std::vector<Geant4Data> retval;
 
-	for(Geant4Data *p=defs; p->env!=""; ++p)
+	for(const Geant4Data *p=defs; p->env!=""; ++p)
 		retval.push_back(*p);
 
 	return retval;
@@ -124,7 +114,7 @@ std::vector<Geant4Data> Geant4Data::list()
 
 void Geant4Data::printEnv()
 {
-	for(Geant4Data *p=defs; p->env!=""; ++p) {
+	for(const Geant4Data *p=defs; p->env!=""; ++p) {
 		const char *name = p->env.c_str();
 		const char *value = getenv(name);
 		if(value)
@@ -140,6 +130,6 @@ void Geant4Data::runG4bldata()
 	system(path.c_str());
 	printf("%s returns\n",path.c_str());
 	// now that the data are probably there, try to find them again
-	setup();
+	setup(false);
 }
 
